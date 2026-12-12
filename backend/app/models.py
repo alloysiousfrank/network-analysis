@@ -42,6 +42,27 @@ class Analysis(Base):
     alerts: Mapped[list["Alert"]] = relationship(back_populates="analysis")
 
 
+class LiveEvent(Base):
+    __tablename__ = "live_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    src_ip: Mapped[str] = mapped_column(String(64), default="")
+    dst_ip: Mapped[str] = mapped_column(String(64), default="")
+    protocol: Mapped[str] = mapped_column(String(20), default="")
+    service: Mapped[str] = mapped_column(String(40), default="")
+    src_bytes: Mapped[int] = mapped_column(Integer, default=0)
+    dst_bytes: Mapped[int] = mapped_column(Integer, default=0)
+    duration: Mapped[float] = mapped_column(Float, default=0.0)
+    score: Mapped[float] = mapped_column(Float, default=0.0)
+    anomaly_score: Mapped[float] = mapped_column(Float, default=0.0)
+    attack_cat: Mapped[str] = mapped_column(String(60), default="Normal")
+    priority: Mapped[str] = mapped_column(String(20), default="normal")
+    suspicious: Mapped[bool] = mapped_column(default=False)
+    reason: Mapped[str] = mapped_column(Text, default="")
+    source: Mapped[str] = mapped_column(String(30), default="simulate")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class Alert(Base):
     __tablename__ = "alerts"
 

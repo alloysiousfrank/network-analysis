@@ -87,3 +87,25 @@ Nodes are marked suspicious when at least one attached flow is flagged.
 - [ ] SHAP plots exported from a real run.
 - [ ] Limitations stated: synthetic demo data is not evidence.
 - [ ] Every alert treated as an investigation lead, not a verdict.
+
+## 7. Live monitoring experiment
+
+- Capture on an authorised test network with Zeek (`conn.log`).
+- Map flows to the canonical schema; impute features Zeek does not provide.
+- Reuse the exact preprocessor and models from a completed analysis.
+- Score each flow with the supervised model and Isolation Forest.
+- Record the event and raise an investigation alert above the threshold.
+- Report: flows processed, suspicious rate, alert priority mix, latency and
+  false positives inspected by the analyst.
+- Demo mode uses a built-in simulator. State clearly in the report that the
+  simulator is not live network evidence.
+
+## 8. Deliverables checklist
+
+- [ ] Working web application (dataset upload + live monitoring).
+- [ ] ML and anomaly detection pipeline.
+- [ ] SHAP explanations and network graph.
+- [ ] Reports downloaded as CSV and JSON.
+- [ ] Cross-dataset experiment table.
+- [ ] Deployed API and dashboard (Render + Vercel).
+- [ ] Research paper and final report.

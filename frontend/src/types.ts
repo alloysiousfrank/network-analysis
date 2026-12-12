@@ -185,6 +185,40 @@ export interface AnalysisSummary {
   flagged: number | null;
 }
 
+export interface LiveEvent {
+  id: number;
+  timestamp: string;
+  src_ip: string;
+  dst_ip: string;
+  protocol: string;
+  service: string;
+  src_bytes: number;
+  dst_bytes: number;
+  duration: number;
+  score: number;
+  anomaly_score: number;
+  attack_cat: string;
+  priority: string;
+  suspicious: boolean;
+  reason: string;
+  source: string;
+}
+
+export interface LiveStatus {
+  running: boolean;
+  mode: "simulate" | "zeek" | null;
+  path: string | null;
+  analysis_id: number | null;
+  threshold: number;
+  started_at: string | null;
+  processed: number;
+  suspicious: number;
+  stored_events?: number;
+  stored_suspicious?: number;
+  last_event: LiveEvent | null;
+  error: string | null;
+}
+
 export interface Overview {
   datasets: number;
   analyses: number;

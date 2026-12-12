@@ -20,9 +20,11 @@ analysis.
 ## System architecture
 
 ```
-CSV upload / demo data
-        │
-        ▼
+CSV upload / demo data        Zeek conn.log (live)
+        │                            │
+        ▼                            ▼
+        └────────────┬───────────────┘
+                     ▼
 Validation & canonical feature mapping (UNSW-NB15 / CICIDS2017 → 19 features)
         │
         ▼
@@ -72,8 +74,13 @@ XGBoost                           against normal training data
 - **Evaluation** — accuracy, precision, recall, macro F1, ROC-AUC, PR-AUC,
   false-positive rate, confusion matrices, timing, unseen-attack experiment and
   UNSW ↔ CICIDS cross-dataset evaluation.
+- **Live monitoring** — tail a **Zeek** `conn.log` from an authorised test
+  network, or use the built-in simulator. Flows are mapped to the canonical
+  features, scored continuously and shown in real time. Zeek is free, open
+  source and writes structured logs; CICFlowMeter remains an alternative.
 - **Investigation workflow** — alert queue with priority, status and analyst
   notes stored in the database.
+- **Reports** — download metrics CSV, alerts CSV and the complete JSON report.
 - **Reproducibility** — fixed random state, stratified splits, stored reports.
 
 ## Tech stack
@@ -166,6 +173,14 @@ src_count, protocol, service, state`
 | GET | `/api/alerts` | Alert queue (filter by status/priority) |
 | PATCH | `/api/alerts/{id}` | Update status / add analyst note |
 | GET | `/api/dashboard/overview` | Aggregated dashboard data |
+| GET | `/api/analyses/{id}/export.json` | Full report download |
+| GET | `/api/analyses/{id}/export/metrics.csv` | Metrics download |
+| GET | `/api/analyses/{id}/export/alerts.csv` | Alerts download |
+| POST | `/api/live/start` | Start Zeek tail or simulator |
+| POST | `/api/live/stop` | Stop live monitoring |
+| GET | `/api/live/status` | Monitor counters and state |
+| GET | `/api/live/events` | Recent in-memory live events |
+| GET | `/api/live/history` | Stored live events |
 
 ## Evaluation approach
 
@@ -199,20 +214,49 @@ backend/
     services/
       dataset.py        demo generators, CSV normalization, aliases
       pipeline.py       preprocessing, supervised + anomaly, hybrid, SHAP, graph
+      live.py           Zeek conn.log tail, simulator, live scoring
       bootstrap.py      first-run demo seeding
-  tests/                pytest API and pipeline tests
+  tests/                pytest API, pipeline and live tests
 frontend/
   src/
     api.ts              typed API client
     types.ts            report and entity types
     context/            selected-analysis state
     components/         layout and UI primitives
-    pages/              overview, datasets, detection, anomalies, alerts,
-                        explainability, graph, history, performance
+    pages/              overview, datasets, live monitoring, detection,
+                        anomalies, alerts, explainability, graph,
+                        reports, history, performance
+  vercel.json           Vercel build and SPA rewrites
   src/lib/format.test.ts
+render.yaml             Render blueprint (API + PostgreSQL)
 docker-compose.yml
 .github/workflows/ci.yml
+docs/LIVE_MONITORING.md
+docs/DEPLOYMENT.md
+docs/METHODOLOGY.md
 ```
+
+## Live monitoring
+
+The **Live Monitoring** page scores traffic continuously. Choose:
+
+- **Simulator (demo)** — no root, no capture interface; shows the full live
+  pipeline with realistic synthetic flows.
+- **Zeek conn.log** — tail a log from an authorised test network. Zeek is free
+  and open source; see [docs/LIVE_MONITORING.md](docs/LIVE_MONITORING.md) for
+  install, capture and feature-mapping details.
+
+Live monitoring reuses the preprocessor and models from a completed analysis,
+so live features match the training schema exactly.
+
+## Deployment
+
+- **Render** — deploy the API and PostgreSQL with `render.yaml`.
+- **Vercel** — deploy `frontend` and set `VITE_API_URL` to the Render URL.
+
+The step-by-step guide is in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). Docker
+Compose remains the best option for the live-monitoring demonstration because
+the API stays awake.
 
 ## Testing
 

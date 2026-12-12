@@ -80,3 +80,11 @@ class AlertUpdate(BaseModel):
 
 class ExplainRequest(BaseModel):
     record_index: int
+
+
+class LiveStartRequest(BaseModel):
+    mode: str = Field(default="simulate", pattern="^(simulate|zeek)$")
+    path: str | None = None
+    interval_ms: int = Field(default=900, ge=200, le=10000)
+    anomaly_threshold: float = Field(default=0.95, ge=0.5, le=0.99)
+    analysis_id: int | None = None

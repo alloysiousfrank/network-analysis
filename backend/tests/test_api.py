@@ -50,6 +50,40 @@ def test_end_to_end_analysis_flow():
         preview = client.get(f"/api/datasets/{demo['id']}/preview", params={"limit": 5}).json()
         assert len(preview["rows"]) == 5
 
+        metrics_csv = client.get(f"/api/analyses/{analysis_id}/export/metrics.csv")
+        assert metrics_csv.status_code == 200
+        assert metrics_csv.headers["content-type"].startswith("text/csv")
+        assert "random" in metrics_csv.text.lower() or "Random" in metrics_csv.text
+
+        alerts_csv = client.get(f"/api/analyses/{analysis_id}/export/alerts.csv")
+        assert alerts_csv.status_code == 200
+        assert "src_ip" in alerts_csv.text
+
+        report_json = client.get(f"/api/analyses/{analysis_id}/export.json")
+        assert report_json.status_code == 200
+        assert report_json.json()["analysis"]["id"] == analysis_id
+
+        started = client.post(
+            "/api/live/start",
+            json={
+                "mode": "simulate", "interval_ms": 250,
+                "anomaly_threshold": 0.95, "analysis_id": analysis_id,
+            },
+        )
+        assert started.status_code == 200, started.text
+        assert started.json()["running"] is True
+
+        import time
+
+        time.sleep(1.3)
+        status = client.get("/api/live/status").json()
+        assert status["processed"] > 0
+        events = client.get("/api/live/events", params={"limit": 20}).json()
+        assert events
+
+        stopped = client.post("/api/live/stop")
+        assert stopped.json()["running"] is False
+
 
 def test_upload_and_cross_dataset_evaluation():
     frame = generate_unsw_like(400, seed=5)

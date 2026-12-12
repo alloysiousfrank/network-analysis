@@ -1,17 +1,18 @@
 """REST API routes for datasets, analyses, alerts and the dashboard."""
 from __future__ import annotations
 
-from collections import Counter
+import csv
+import io
+import json
 from datetime import datetime, timezone
 
-import pandas as pd
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from .config import DEFAULT_ANOMALY_THRESHOLD, DEFAULT_TEST_SIZE, MAX_ALERTS
-from .database import get_db
-from .models import Alert, Analysis, Dataset
+from .database import SessionLocal, get_db
+from .models import Alert, Analysis, Dataset, LiveEvent
 from .schemas import (
     AlertOut,
     AlertUpdate,
@@ -20,6 +21,7 @@ from .schemas import (
     AnalysisSummary,
     CrossEvalRequest,
     DatasetOut,
+    LiveStartRequest,
 )
 from .services.dataset import (
     generate_cicids_like,
@@ -352,3 +354,195 @@ def dashboard_overview(db: Session = Depends(get_db)):
         "timeline": timeline,
         "model_comparison": latest_report.get("comparison", []),
     }
+
+
+# ---------------------------------------------------------------------------
+# Report exports
+# ---------------------------------------------------------------------------
+
+def _download(content: str, filename: str, media_type: str) -> Response:
+    return Response(
+        content=content,
+        media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.get("/analyses/{analysis_id}/export.json")
+def export_report_json(analysis_id: int, db: Session = Depends(get_db)):
+    analysis = _analysis_or_404(db, analysis_id)
+    payload = {
+        "analysis": {
+            "id": analysis.id,
+            "dataset_id": analysis.dataset_id,
+            "model": analysis.model_name,
+            "created_at": analysis.created_at.isoformat(),
+        },
+        "report": analysis.report,
+    }
+    return _download(
+        json.dumps(payload, indent=2, default=str),
+        f"netsentry_analysis_{analysis.id}.json",
+        "application/json",
+    )
+
+
+@router.get("/analyses/{analysis_id}/export/metrics.csv")
+def export_metrics_csv(analysis_id: int, db: Session = Depends(get_db)):
+    analysis = _analysis_or_404(db, analysis_id)
+    report = analysis.report or {}
+    buffer = io.StringIO()
+    writer = csv.writer(buffer)
+    writer.writerow([
+        "scope", "model", "accuracy", "precision", "recall", "f1",
+        "roc_auc", "pr_auc", "false_positive_rate", "train_seconds",
+    ])
+    for row in report.get("comparison", []):
+        writer.writerow([
+            "supervised", row.get("name"), row.get("accuracy"), row.get("precision"),
+            row.get("recall"), row.get("f1"), row.get("roc_auc"), row.get("pr_auc"),
+            row.get("false_positive_rate"), row.get("train_seconds"),
+        ])
+    for scope in ("anomaly", "hybrid"):
+        metrics = report.get(scope, {}).get("metrics", {})
+        writer.writerow([
+            scope, report.get("active_model_label", ""), metrics.get("accuracy"),
+            metrics.get("precision"), metrics.get("recall"), metrics.get("f1"),
+            metrics.get("roc_auc"), metrics.get("pr_auc"),
+            metrics.get("false_positive_rate"), "",
+        ])
+    return _download(
+        buffer.getvalue(),
+        f"netsentry_metrics_{analysis.id}.csv",
+        "text/csv",
+    )
+
+
+@router.get("/analyses/{analysis_id}/export/alerts.csv")
+def export_alerts_csv(analysis_id: int, db: Session = Depends(get_db)):
+    analysis = _analysis_or_404(db, analysis_id)
+    alerts = (
+        db.query(Alert)
+        .filter(Alert.analysis_id == analysis.id)
+        .order_by(Alert.score.desc())
+        .all()
+    )
+    buffer = io.StringIO()
+    writer = csv.writer(buffer)
+    writer.writerow([
+        "priority", "status", "src_ip", "dst_ip", "attack_cat", "score",
+        "anomaly_score", "reason", "analyst_note", "created_at",
+    ])
+    for alert in alerts:
+        writer.writerow([
+            alert.priority, alert.status, alert.src_ip, alert.dst_ip,
+            alert.attack_cat, alert.score, alert.anomaly_score, alert.reason,
+            alert.note, alert.created_at.isoformat(),
+        ])
+    return _download(
+        buffer.getvalue(),
+        f"netsentry_alerts_{analysis.id}.csv",
+        "text/csv",
+    )
+
+
+# ---------------------------------------------------------------------------
+# Live monitoring (Zeek conn.log tail or built-in simulator)
+# ---------------------------------------------------------------------------
+
+@router.post("/live/start")
+def start_live_monitoring(payload: LiveStartRequest, db: Session = Depends(get_db)):
+    analysis = None
+    if payload.analysis_id is not None:
+        analysis = _analysis_or_404(db, payload.analysis_id)
+    else:
+        analysis = (
+            db.query(Analysis)
+            .filter(Analysis.status == "completed")
+            .order_by(Analysis.created_at.desc())
+            .first()
+        )
+    if analysis is None:
+        raise HTTPException(status_code=400, detail="Run an analysis before starting live monitoring.")
+    from .config import MODEL_DIR
+    bundle_path = MODEL_DIR / f"{analysis.id}.joblib"
+    if not bundle_path.exists():
+        raise HTTPException(
+            status_code=400,
+            detail="The trained model files are missing. Run a new analysis, then start monitoring.",
+        )
+    try:
+        from .services.live import monitor
+
+        status = monitor.start(
+            mode=payload.mode,
+            path=payload.path,
+            interval_ms=payload.interval_ms,
+            threshold=payload.anomaly_threshold,
+            analysis_id=analysis.id,
+            bundle_path=bundle_path,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return status
+
+
+@router.post("/live/stop")
+def stop_live_monitoring():
+    from .services.live import monitor
+
+    return monitor.stop()
+
+
+@router.get("/live/status")
+def live_status():
+    from .services.live import monitor
+
+    status = monitor.status()
+    db = SessionLocal()
+    try:
+        status["stored_events"] = db.query(LiveEvent).count()
+        status["stored_suspicious"] = (
+            db.query(LiveEvent).filter(LiveEvent.suspicious.is_(True)).count()
+        )
+    finally:
+        db.close()
+    return status
+
+
+@router.get("/live/events")
+def live_events(limit: int = Query(60, ge=1, le=300), since_id: int = 0):
+    from .services.live import monitor
+
+    return monitor.recent(limit=limit, since_id=since_id)
+
+
+@router.get("/live/history")
+def live_history(limit: int = Query(100, ge=1, le=500), db: Session = Depends(get_db)):
+    events = (
+        db.query(LiveEvent)
+        .order_by(LiveEvent.created_at.desc())
+        .limit(limit)
+        .all()
+    )
+    return [
+        {
+            "id": event.id,
+            "timestamp": event.created_at.isoformat(),
+            "src_ip": event.src_ip,
+            "dst_ip": event.dst_ip,
+            "protocol": event.protocol,
+            "service": event.service,
+            "src_bytes": event.src_bytes,
+            "dst_bytes": event.dst_bytes,
+            "duration": event.duration,
+            "score": event.score,
+            "anomaly_score": event.anomaly_score,
+            "attack_cat": event.attack_cat,
+            "priority": event.priority,
+            "suspicious": event.suspicious,
+            "reason": event.reason,
+            "source": event.source,
+        }
+        for event in events
+    ]

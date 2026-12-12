@@ -319,6 +319,7 @@ def run_analysis(
         raise ValueError(f"Unknown model: {model_name}")
 
     # Multiclass attack-category classifier (attack rows only).
+    category_model_obj = None
     category_report: dict[str, Any] = {"labels": [], "confusion_matrix": [], "accuracy": None, "macro_f1": None}
     try:
         attack_mask = train_df[LABEL_COL] == 1
@@ -329,6 +330,7 @@ def run_analysis(
                 n_jobs=-1, random_state=RANDOM_STATE,
             )
             cat_model.fit(X_train_t[attack_mask.to_numpy()], cat_values)
+            category_model_obj = cat_model
             test_attack = y_test == 1
             expected = test_df.loc[test_attack, CATEGORY_COL].to_numpy()
             predicted = cat_model.predict(X_test_t[test_attack])
@@ -478,6 +480,7 @@ def run_analysis(
     try:
         dump(
             {"preprocessor": prep, "model": active_model, "anomaly_model": anomaly_model,
+             "category_model": category_model_obj, "normal_scores": raw_train_scores,
              "model_name": model_name, "features": feature_names},
             MODEL_DIR / f"{analysis_tag or 'latest'}.joblib",
         )
