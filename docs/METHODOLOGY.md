@@ -1,0 +1,89 @@
+# Methodology and experiment plan
+
+This document maps the NetSentry AI implementation to the research experiments
+in the project synopsis. It is the working reference for the final report and
+paper. Replace every demo number with a real-dataset result before submission.
+
+## 1. Data
+
+- UNSW-NB15 and CICIDS2017 are the primary datasets; CIC IoT 2023 is optional.
+- Files are uploaded as CSV. A column-alias table maps official names onto the
+  shared 19-feature canonical schema (`backend/app/services/dataset.py`).
+- Cleaning: drop duplicates, replace ±inf, coerce numerics, median-impute
+  missing numeric values, most-frequent-impute categorical values.
+- Encoding: one-hot for `protocol`, `service`, `state`; standard scaling for
+  numeric features.
+- Split: stratified train/test (default 75/25), fixed random state 42.
+- Leakage control: the preprocessor, supervised model, category model and
+  Isolation Forest fit on training rows only. The anomaly detector fits on
+  normal training rows only.
+
+## 2. Detection
+
+**Supervised:** Logistic Regression, Decision Tree, Random Forest and XGBoost
+are trained for comparison; the selected model (default Random Forest) drives
+the final result. A separate Random Forest assigns attack categories to
+detected attacks.
+
+**Unsupervised:** Isolation Forest (220 trees) trained on normal traffic.
+The anomaly score is the empirical percentile of a record's raw score against
+the normal training distribution, so `0.95` means "more unusual than 95% of
+normal traffic".
+
+**Hybrid:** an alert is raised when the supervised probability is ≥ 0.5 **or**
+the anomaly score is ≥ the configured threshold. Priority:
+
+| Condition | Priority |
+|---|---|
+| attack probability ≥ 0.9 | critical |
+| attack probability ≥ 0.7, or both detectors agree | high |
+| attack probability ≥ 0.5 | medium |
+| anomaly only | low |
+
+Records flagged only by the anomaly detector are labelled
+"Unseen / unusual behaviour" and are never presented as confirmed attacks.
+
+## 3. Explainability
+
+SHAP TreeExplainer is used on the active tree model with a sample of up to 120
+test records. The report stores:
+
+- global mean absolute SHAP importance (top 15 features),
+- per-record contributions for the 12 most suspicious sampled records,
+- model impurity feature importance where available.
+
+Positive contributions push the output towards attack, negative towards normal.
+
+## 4. Graph analysis
+
+Nodes are source and destination IPs. Edges aggregate connection counts.
+NetworkX computes degree, density, weighted degree and top-connected devices.
+Nodes are marked suspicious when at least one attached flow is flagged.
+
+## 5. Experiments
+
+1. **Baseline comparison** — accuracy, precision, recall, F1, ROC-AUC, PR-AUC,
+   FPR and training time for all four supervised models.
+2. **Supervised vs anomaly vs hybrid** — same test split, side-by-side metrics.
+3. **Unseen attack** — the rarest attack category is removed from supervised
+   training; the pipeline reports the share of held-out records flagged by the
+   anomaly detector and by the supervised model.
+4. **Cross-dataset** — train on UNSW-NB15, test on CICIDS2017 (and reverse).
+   Both datasets are mapped to the shared feature space first.
+5. **Explainability** — global and individual SHAP analysis.
+6. **Graph investigation** — suspicious relationships and highly connected
+   devices.
+7. **Resource evaluation** — pipeline duration, model training time, rows per
+   second.
+
+## 6. Reporting checklist
+
+- [ ] Real dataset versions and row counts documented.
+- [ ] Cleaning decisions (missing values, duplicates) recorded.
+- [ ] Stratified split and random seed stated.
+- [ ] Confusion matrices included for supervised, anomaly and hybrid.
+- [ ] FPR and detection latency reported, not only accuracy.
+- [ ] Cross-dataset table completed in both directions.
+- [ ] SHAP plots exported from a real run.
+- [ ] Limitations stated: synthetic demo data is not evidence.
+- [ ] Every alert treated as an investigation lead, not a verdict.

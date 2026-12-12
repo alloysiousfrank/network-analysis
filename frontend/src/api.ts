@@ -1,0 +1,61 @@
+import axios from "axios";
+import type { Alert, Analysis, AnalysisSummary, Dataset, Overview, Report } from "./types";
+
+const client = axios.create({
+  baseURL: import.meta.env.VITE_API_URL ?? "",
+  timeout: 180000,
+});
+
+export interface PreviewResponse {
+  dataset: Dataset;
+  columns: string[];
+  rows: Record<string, unknown>[];
+}
+
+export interface CrossEvalResult {
+  analysis_id: number;
+  report: Report;
+}
+
+export const api = {
+  health: () => client.get<{ status: string }>("/api/health").then((r) => r.data),
+  datasets: () => client.get<Dataset[]>("/api/datasets").then((r) => r.data),
+  createDemoDataset: (kind: "unsw" | "cicids", rows = 6000) =>
+    client.post<Dataset>(`/api/datasets/demo/${kind}`, null, { params: { rows } }).then((r) => r.data),
+  uploadDataset: (file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    return client
+      .post<Dataset>("/api/datasets/upload", form, { headers: { "Content-Type": "multipart/form-data" } })
+      .then((r) => r.data);
+  },
+  previewDataset: (id: number, limit = 30) =>
+    client.get<PreviewResponse>(`/api/datasets/${id}/preview`, { params: { limit } }).then((r) => r.data),
+  analyses: (limit = 50) =>
+    client.get<AnalysisSummary[]>("/api/analyses", { params: { limit } }).then((r) => r.data),
+  analysis: (id: number) => client.get<Analysis>(`/api/analyses/${id}`).then((r) => r.data),
+  runAnalysis: (payload: {
+    dataset_id: number;
+    model_name: string;
+    test_size: number;
+    anomaly_threshold: number;
+  }) => client.post<Analysis>("/api/analyses", payload).then((r) => r.data),
+  deleteAnalysis: (id: number) => client.delete(`/api/analyses/${id}`),
+  crossEvaluate: (payload: { train_dataset_id: number; test_dataset_id: number; model_name: string }) =>
+    client.post<CrossEvalResult>("/api/analyses/cross", payload).then((r) => r.data),
+  alerts: (params?: { status?: string; priority?: string; limit?: number }) =>
+    client.get<Alert[]>("/api/alerts", { params }).then((r) => r.data),
+  updateAlert: (id: number, payload: { status?: string; note?: string }) =>
+    client.patch<Alert>(`/api/alerts/${id}`, payload).then((r) => r.data),
+  overview: () => client.get<Overview>("/api/dashboard/overview").then((r) => r.data),
+};
+
+export function errorMessage(error: unknown): string {
+  if (axios.isAxiosError(error)) {
+    const detail = error.response?.data?.detail;
+    if (typeof detail === "string") return detail;
+    if (error.code === "ECONNABORTED") return "The request took too long.";
+    return error.message;
+  }
+  return error instanceof Error ? error.message : "Unexpected error";
+}

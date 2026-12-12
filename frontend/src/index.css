@@ -1,0 +1,67 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+}
+
+body {
+  @apply bg-base text-ink font-sans antialiased;
+  background-image:
+    radial-gradient(900px 500px at 12% -10%, rgba(34, 211, 238, 0.09), transparent 60%),
+    radial-gradient(700px 400px at 95% 0%, rgba(59, 130, 246, 0.07), transparent 55%);
+  min-height: 100vh;
+}
+
+::-webkit-scrollbar {
+  width: 9px;
+  height: 9px;
+}
+::-webkit-scrollbar-track {
+  background: #08101b;
+}
+::-webkit-scrollbar-thumb {
+  background: #1e3047;
+  border-radius: 8px;
+}
+
+@layer components {
+  .card {
+    @apply rounded-2xl border border-line/80 bg-panel/80 backdrop-blur-sm;
+  }
+  .card-pad {
+    @apply card p-5;
+  }
+  .label {
+    @apply text-[11px] uppercase tracking-[0.14em] text-muted font-semibold;
+  }
+  .btn {
+    @apply inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold transition-colors disabled:opacity-40 disabled:cursor-not-allowed;
+  }
+  .btn-primary {
+    @apply btn bg-accent text-slate-950 hover:bg-cyan-300;
+  }
+  .btn-ghost {
+    @apply btn border border-line text-ink hover:border-accent/60 hover:text-accent;
+  }
+  .input {
+    @apply w-full rounded-xl border border-line bg-panel2 px-3 py-2.5 text-sm text-ink outline-none focus:border-accent/70;
+  }
+  .th {
+    @apply px-3 py-2.5 text-left text-[11px] uppercase tracking-wider text-muted font-semibold whitespace-nowrap;
+  }
+  .td {
+    @apply px-3 py-3 text-sm text-ink/90 whitespace-nowrap;
+  }
+  .page-title {
+    @apply text-2xl font-bold tracking-tight;
+  }
+  .page-sub {
+    @apply mt-1 text-sm text-muted;
+  }
+}
+
+.react-flow__attribution {
+  display: none;
+}

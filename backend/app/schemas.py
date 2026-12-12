@@ -1,0 +1,82 @@
+"""Pydantic request/response schemas."""
+from datetime import datetime
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class DatasetOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    source: str
+    description: str
+    rows: int
+    columns: int
+    is_demo: bool
+    created_at: datetime
+
+
+class AnalysisRequest(BaseModel):
+    dataset_id: int
+    model_name: str = Field(default="random_forest", pattern="^(logistic_regression|decision_tree|random_forest|xgboost)$")
+    test_size: float = Field(default=0.25, gt=0.1, lt=0.6)
+    anomaly_threshold: float = Field(default=0.6, ge=0.0, le=1.0)
+
+
+class CrossEvalRequest(BaseModel):
+    train_dataset_id: int
+    test_dataset_id: int
+    model_name: str = Field(default="random_forest", pattern="^(logistic_regression|decision_tree|random_forest|xgboost)$")
+
+
+class AnalysisSummary(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    dataset_id: int
+    model_name: str
+    status: str
+    duration_seconds: float
+    created_at: datetime
+    dataset_name: str | None = None
+    rows: int | None = None
+    flagged: int | None = None
+
+
+class AnalysisOut(BaseModel):
+    id: int
+    dataset_id: int
+    model_name: str
+    status: str
+    duration_seconds: float
+    created_at: datetime
+    report: dict[str, Any]
+
+
+class AlertOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    analysis_id: int
+    priority: str
+    status: str
+    reason: str
+    src_ip: str
+    dst_ip: str
+    attack_cat: str
+    score: float
+    anomaly_score: float
+    record_index: int
+    note: str
+    created_at: datetime
+
+
+class AlertUpdate(BaseModel):
+    status: str | None = Field(default=None, pattern="^(open|investigating|acknowledged|resolved)$")
+    note: str | None = None
+
+
+class ExplainRequest(BaseModel):
+    record_index: int
