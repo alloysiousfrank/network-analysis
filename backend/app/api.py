@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
@@ -23,11 +23,10 @@ from .schemas import (
     AnalysisSummary,
     CrossEvalRequest,
     DatasetOut,
+    LiveIngestRequest,
     LiveStartRequest,
 )
 from .services.dataset import (
-    generate_cicids_like,
-    generate_unsw_like,
     load_csv_bytes,
     load_dataset,
     normalize_dataset,
@@ -46,23 +45,15 @@ def _dataset_or_404(db: Session, dataset_id: int) -> Dataset:
 
 
 def _dataset_frame(db: Session, dataset: Dataset):
-    """Load a dataset from disk, the database, or regenerate a missing demo."""
+    """Load a real dataset from disk or from its database copy."""
     path = Path(dataset.path)
     if path.exists():
         return load_dataset(str(path))
     if dataset.payload:
         return load_csv_bytes(bytes(dataset.payload))
-    if dataset.is_demo:
-        kind = "cicids" if "CICIDS" in f"{dataset.name} {dataset.source}".upper() else "unsw"
-        frame = generate_cicids_like() if kind == "cicids" else generate_unsw_like()
-        path = save_dataset(frame, f"restored_{kind}_{dataset.id}.csv")
-        dataset.path = str(path)
-        dataset.payload = path.read_bytes()
-        db.commit()
-        return frame
     raise HTTPException(
         status_code=400,
-        detail="The dataset file is missing. Upload the CSV again.",
+        detail="The dataset file is missing. Upload the real CSV again.",
     )
 
 
@@ -110,6 +101,19 @@ def preview_dataset(dataset_id: int, limit: int = Query(50, ge=1, le=500), db: S
     }
 
 
+@router.delete("/datasets/{dataset_id}", status_code=204)
+def delete_dataset(dataset_id: int, db: Session = Depends(get_db)):
+    dataset = _dataset_or_404(db, dataset_id)
+    for analysis in db.query(Analysis).filter(Analysis.dataset_id == dataset.id).all():
+        db.query(Alert).filter(Alert.analysis_id == analysis.id).delete()
+        db.query(ModelArtifact).filter(ModelArtifact.analysis_id == analysis.id).delete()
+        db.query(LiveEvent).filter(LiveEvent.analysis_id == analysis.id).delete()
+        db.delete(analysis)
+    db.delete(dataset)
+    db.commit()
+    return Response(status_code=204)
+
+
 @router.post("/datasets/upload", response_model=DatasetOut, status_code=201)
 async def upload_dataset(file: UploadFile = File(...), db: Session = Depends(get_db)):
     if not file.filename or not file.filename.lower().endswith(".csv"):
@@ -130,38 +134,15 @@ async def upload_dataset(file: UploadFile = File(...), db: Session = Depends(get
     path = save_dataset(df, safe_name)
     dataset = Dataset(
         name=file.filename.rsplit(".", 1)[0],
-        source="upload",
-        description="Uploaded CSV mapped onto the canonical UNSW/CICIDS feature schema.",
-        path=str(path),
-        payload=path.read_bytes(),
-        rows=len(df),
-        columns=len(df.columns),
-    )
-    db.add(dataset)
-    db.commit()
-    db.refresh(dataset)
-    return dataset
-
-
-@router.post("/datasets/demo/{kind}", response_model=DatasetOut, status_code=201)
-def create_demo_dataset(kind: str, rows: int = Query(6000, ge=300, le=20000), db: Session = Depends(get_db)):
-    if kind not in ("unsw", "cicids"):
-        raise HTTPException(status_code=400, detail="kind must be 'unsw' or 'cicids'")
-    df = generate_unsw_like(rows) if kind == "unsw" else generate_cicids_like(rows)
-    name = f"UNSW-NB15 demo ({len(df)} rows)" if kind == "unsw" else f"CICIDS2017 demo ({len(df)} rows)"
-    path = save_dataset(df, f"demo_{kind}_{datetime.now(timezone.utc).timestamp():.0f}.csv")
-    dataset = Dataset(
-        name=name,
-        source=f"{kind.upper()} (synthetic demo)",
+        source="real CSV upload",
         description=(
-            "Synthetic demo traffic with the schema of the official dataset. "
-            "Replace it with the real CSV for research results."
+            "Real network-flow CSV mapped onto the canonical UNSW-NB15/CICIDS2017 "
+            "feature schema. Missing values stay missing."
         ),
         path=str(path),
         payload=path.read_bytes(),
         rows=len(df),
         columns=len(df.columns),
-        is_demo=True,
     )
     db.add(dataset)
     db.commit()
@@ -477,36 +458,43 @@ def export_alerts_csv(analysis_id: int, db: Session = Depends(get_db)):
 
 
 # ---------------------------------------------------------------------------
-# Live monitoring (Zeek conn.log tail or built-in simulator)
+# Live monitoring (real Zeek conn.log only)
 # ---------------------------------------------------------------------------
 
-@router.post("/live/start")
-def start_live_monitoring(payload: LiveStartRequest, db: Session = Depends(get_db)):
-    analysis = None
-    if payload.analysis_id is not None:
-        analysis = _analysis_or_404(db, payload.analysis_id)
-    else:
-        analysis = (
-            db.query(Analysis)
-            .filter(Analysis.status == "completed")
-            .order_by(Analysis.created_at.desc())
-            .first()
-        )
-    if analysis is None:
-        raise HTTPException(status_code=400, detail="Run an analysis before starting live monitoring.")
+def _bundle_source(db: Session, analysis: Analysis) -> Path | bytes:
     from .config import MODEL_DIR
+
     bundle_path = MODEL_DIR / f"{analysis.id}.joblib"
     artifact = db.get(ModelArtifact, analysis.id)
     if bundle_path.exists():
-        bundle_source: Path | bytes = bundle_path
-    elif artifact is not None:
+        return bundle_path
+    if artifact is not None:
         # The container filesystem resets on restart; the database copy survives.
-        bundle_source = artifact.payload
-    else:
-        raise HTTPException(
-            status_code=400,
-            detail="The trained model files are missing. Run a new analysis, then start monitoring.",
-        )
+        return artifact.payload
+    raise HTTPException(
+        status_code=400,
+        detail="The trained model files are missing. Run a new analysis, then start monitoring.",
+    )
+
+
+def _analysis_for_live(db: Session, analysis_id: int | None) -> Analysis:
+    if analysis_id is not None:
+        return _analysis_or_404(db, analysis_id)
+    analysis = (
+        db.query(Analysis)
+        .filter(Analysis.status == "completed")
+        .order_by(Analysis.created_at.desc())
+        .first()
+    )
+    if analysis is None:
+        raise HTTPException(status_code=400, detail="Run an analysis before starting live monitoring.")
+    return analysis
+
+
+@router.post("/live/start")
+def start_live_monitoring(payload: LiveStartRequest, db: Session = Depends(get_db)):
+    analysis = _analysis_for_live(db, payload.analysis_id)
+    bundle_source = _bundle_source(db, analysis)
     try:
         from .services.live import monitor
 
@@ -521,6 +509,41 @@ def start_live_monitoring(payload: LiveStartRequest, db: Session = Depends(get_d
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return status
+
+
+@router.post("/live/ingest")
+async def ingest_live_log(
+    file: UploadFile = File(...),
+    analysis_id: int = Form(...),
+    anomaly_threshold: float = Form(0.95),
+    db: Session = Depends(get_db),
+):
+    """Upload a real Zeek conn.log and score every record immediately."""
+    analysis = _analysis_or_404(db, analysis_id)
+    bundle_source = _bundle_source(db, analysis)
+    raw = await file.read()
+    if not raw:
+        raise HTTPException(status_code=400, detail="The Zeek log is empty.")
+    text = raw.decode("utf-8", errors="replace")
+    from .services.live import monitor
+
+    return monitor.ingest(
+        text.splitlines(), analysis.id, anomaly_threshold, bundle_source,
+        source="zeek-upload",
+    )
+
+
+@router.post("/live/ingest/lines")
+def ingest_live_lines(payload: LiveIngestRequest, db: Session = Depends(get_db)):
+    """Accept real Zeek lines from the tailing agent."""
+    analysis = _analysis_or_404(db, payload.analysis_id)
+    bundle_source = _bundle_source(db, analysis)
+    from .services.live import monitor
+
+    return monitor.ingest(
+        payload.lines, analysis.id, payload.anomaly_threshold, bundle_source,
+        source="zeek-agent",
+    )
 
 
 @router.post("/live/stop")
@@ -582,6 +605,7 @@ def live_history(limit: int = Query(100, ge=1, le=500), db: Session = Depends(ge
             "mitre_tactic": event.mitre_tactic,
             "narrative": event.narrative,
             "source": event.source,
+            "analysis_id": event.analysis_id,
         }
         for event in events
     ]
@@ -609,7 +633,9 @@ def list_incidents(limit: int = Query(20, ge=1, le=100), db: Session = Depends(g
     )
     groups: dict[str, dict[str, Any]] = {}
     for alert in alerts:
-        key = alert.src_ip or "unknown"
+        key = (alert.src_ip or "").strip()
+        if key.lower() in ("", "unknown", "nan", "none"):
+            continue
         group = groups.setdefault(key, {
             "src_ip": key,
             "alerts": 0,
@@ -622,7 +648,9 @@ def list_incidents(limit: int = Query(20, ge=1, le=100), db: Session = Depends(g
             "analyses": set(),
             "mitre": {},
             "feedback": {"confirmed": 0, "false_positive": 0, "unknown": 0},
+            "sources": set(),
         })
+        group["sources"].add("dataset")
         group["alerts"] += 1
         if alert.status == "open":
             group["open_alerts"] += 1
@@ -635,6 +663,46 @@ def list_incidents(limit: int = Query(20, ge=1, le=100), db: Session = Depends(g
         group["analyses"].add(alert.analysis_id)
         if alert.mitre_technique:
             group["mitre"][alert.mitre_technique] = alert.mitre_tactic
+
+    # Real Zeek events also form incidents. Dataset files without IP columns
+    # are skipped above, so no host is invented.
+    live_events = (
+        db.query(LiveEvent)
+        .filter(LiveEvent.suspicious.is_(True))
+        .order_by(LiveEvent.created_at.desc())
+        .limit(2000)
+        .all()
+    )
+    for event in live_events:
+        key = (event.src_ip or "").strip()
+        if key.lower() in ("", "unknown", "nan", "none"):
+            continue
+        group = groups.setdefault(key, {
+            "src_ip": key,
+            "alerts": 0,
+            "open_alerts": 0,
+            "categories": {},
+            "priorities": {},
+            "max_score": 0.0,
+            "first_seen": event.created_at,
+            "last_seen": event.created_at,
+            "analyses": set(),
+            "mitre": {},
+            "feedback": {"confirmed": 0, "false_positive": 0, "unknown": 0},
+            "sources": set(),
+        })
+        group["sources"].add("live")
+        group["alerts"] += 1
+        group["open_alerts"] += 1
+        group["categories"][event.attack_cat] = group["categories"].get(event.attack_cat, 0) + 1
+        group["priorities"][event.priority] = group["priorities"].get(event.priority, 0) + 1
+        group["max_score"] = max(group["max_score"], event.score or 0.0)
+        group["first_seen"] = min(group["first_seen"], event.created_at)
+        group["last_seen"] = max(group["last_seen"], event.created_at)
+        if event.analysis_id is not None:
+            group["analyses"].add(event.analysis_id)
+        if event.mitre_technique:
+            group["mitre"][event.mitre_technique] = event.mitre_tactic
 
     incidents: list[dict[str, Any]] = []
     for group in groups.values():
@@ -672,6 +740,7 @@ def list_incidents(limit: int = Query(20, ge=1, le=100), db: Session = Depends(g
                 for technique, tactic in group["mitre"].items()
             ],
             "feedback": group["feedback"],
+            "sources": sorted(group["sources"]),
         })
     incidents.sort(key=lambda item: (-item["risk_score"], -item["alerts"]))
     return incidents[:limit]

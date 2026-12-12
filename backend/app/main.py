@@ -12,14 +12,11 @@ from .api import router
 from .config import CORS_ORIGINS
 from .database import SessionLocal, init_db
 from .models import Dataset
-from .services.dataset import generate_cicids_like, generate_unsw_like, save_dataset
-from .services.bootstrap import seed_demo_datasets
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
-    seed_demo_datasets()
     yield
 
 

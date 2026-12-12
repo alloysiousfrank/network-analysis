@@ -20,8 +20,9 @@ demonstrate in the viva.
 | Quality measurement | test-set accuracy only | analyst-confirmed precision and false positives by category |
 | Data shift | ignored | live drift monitoring with PSI |
 | Network view | static image | interactive IP graph, suspicious nodes highlighted |
-| Live traffic | described as future work | working Zeek conn.log tail + simulator |
+| Live traffic | described as future work | real Zeek upload, tail and streaming agent |
 | Reports | screenshots | metrics CSV, alerts CSV, full JSON export |
+| Data provenance | unknown or mixed | real datasets with checksums, citations and samples |
 | Cross-dataset | not attempted | UNSW ↔ CICIDS evaluation in both directions |
 | Reproducibility | random notebook cells | seeds, stored reports, model artifacts |
 | Deployment | localhost only | live dashboard on Vercel + API on Render |
@@ -51,9 +52,10 @@ This is the “why” that a security analyst asks first.
 
 ### 3. Incident correlation
 
-Forty alerts from one host become one incident with a risk score, attack
-categories, MITRE techniques and a time range. This mirrors how a SOC works and
-is easy to demonstrate: open the alerts page and click an incident.
+Forty real Zeek alerts from one host become one incident with a risk score,
+attack categories, MITRE techniques and a time range. This mirrors how a SOC
+works and is easy to demonstrate: open the alerts page and click an incident.
+Dataset files without IP columns show no incident rather than a made-up host.
 
 ### 4. Analyst feedback loop
 
@@ -78,14 +80,14 @@ in network intrusion detection.
 
 ## What to show in the viva
 
-1. Upload a real dataset or open the demo. Run an analysis.
+1. Upload the real UNSW-NB15 or CICIDS2017 file. Run an analysis.
 2. Open the comparison table: four models on one split.
 3. Open the hybrid panel: supervised vs anomaly vs hybrid.
 4. Open an alert: probability, anomaly, MITRE technique, evidence, narrative.
 5. Mark it false positive, then show the feedback summary change.
 6. Open the incidents panel: many alerts grouped by source.
-7. Start live monitoring in simulator mode: stream, drift, events.
-8. Point the same page at a Zeek `conn.log` from your lab capture.
+7. Upload a real Zeek `conn.log` from your lab capture: scores, drift, events.
+8. Start the agent and show new flows arriving from the capture host.
 9. Download metrics CSV, alerts CSV and the JSON report.
 10. Show the cross-dataset experiment and explain domain shift.
 
@@ -95,7 +97,8 @@ in network intrusion detection.
 
 - Real Zeek features differ from the training schema; live scores are less
   precise than offline scores.
-- Demo data is synthetic. Use the real datasets for research claims.
+- The full dataset needs more memory than the free hosting tier. Use the real
+  sample for the deployed app and the full file for the paper.
 - Feedback is self-reported and needs review.
 - PSI detects distribution change, not attacks.
 - The system supports an analyst; it does not replace one.

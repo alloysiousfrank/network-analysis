@@ -1,15 +1,11 @@
-"""Live traffic monitoring.
+"""Real live traffic monitoring from Zeek ``conn.log`` records.
 
-Two modes are supported:
-
-* ``zeek``  - tail a Zeek ``conn.log`` (TSV with ``#fields`` header or JSON
-  lines) written by an authorised capture on a test network.
-* ``simulate`` - generate realistic flows in process, so the live pipeline can
-  be demonstrated without root access or a capture interface.
-
-Each flow is mapped onto the same canonical feature schema used for training,
-scored by the saved supervised model and the Isolation Forest, and stored as a
-live event. Suspicious events become real-time investigation alerts.
+The monitor accepts only real Zeek output: a TSV file with a ``#fields``
+header, JSON lines, or lines posted by the agent script. Each flow is mapped
+onto the same canonical feature schema used for training, scored by the saved
+supervised model and the Isolation Forest, and stored as a live event.
+Suspicious events become investigation alerts. Missing Zeek fields stay
+missing; the trained preprocessor imputes them.
 """
 from __future__ import annotations
 
@@ -29,12 +25,7 @@ from scipy import stats as scipy_stats
 
 from ..database import SessionLocal
 from ..models import LiveEvent
-from .dataset import (
-    CANONICAL_CATEGORICAL,
-    CANONICAL_NUMERIC,
-    UNSW_PROFILES,
-    _profile_rows,
-)
+from .dataset import CANONICAL_CATEGORICAL, CANONICAL_NUMERIC
 from .mitre import UNSEEN_CATEGORY, mitre_for
 from .pipeline import FEATURE_LABELS, _evidence_for, _narrative
 
@@ -70,67 +61,60 @@ def parse_zeek_line(line: str, fields: list[str] | None = None) -> dict[str, str
     return {columns[i]: parts[i] for i in range(min(len(columns), len(parts)))}
 
 
-def _number(value: Any, default: float = 0.0) -> float:
+def _optional_number(value: Any) -> float:
+    """Return a real number, or NaN when Zeek wrote '-' or nothing."""
+    if value is None:
+        return float("nan")
+    text = str(value).strip()
+    if text in ("", "-", "nan", "None"):
+        return float("nan")
     try:
-        result = float(value)
-        return result if np.isfinite(result) else default
+        result = float(text)
+        return result if np.isfinite(result) else float("nan")
     except (TypeError, ValueError):
-        return default
+        return float("nan")
 
 
 def zeek_record_to_row(record: dict[str, Any]) -> dict[str, Any]:
-    """Map a Zeek connection record onto the canonical feature row."""
-    duration = _number(record.get("duration"))
-    src_bytes = _number(record.get("orig_bytes"))
-    dst_bytes = _number(record.get("resp_bytes"))
-    src_pkts = _number(record.get("orig_pkts"))
-    dst_pkts = _number(record.get("resp_pkts"))
+    """Map a real Zeek connection record onto the canonical feature row.
+
+    Zeek does not export TTL, jitter or connection counts. Those fields are
+    left as NaN and imputed by the trained preprocessor. No value is invented.
+    """
+    duration = _optional_number(record.get("duration"))
+    src_bytes = _optional_number(record.get("orig_bytes"))
+    dst_bytes = _optional_number(record.get("resp_bytes"))
+    src_pkts = _optional_number(record.get("orig_pkts"))
+    dst_pkts = _optional_number(record.get("resp_pkts"))
     total_bytes = src_bytes + dst_bytes
-    rate = total_bytes / duration if duration > 0 else 0.0
     pkt_count = src_pkts + dst_pkts
-    proto = str(record.get("proto", "tcp")).lower()
-    if proto not in ("tcp", "udp", "icmp"):
-        proto = "tcp"
+    rate = total_bytes / duration if duration and duration > 0 else float("nan")
+    proto = str(record.get("proto", "unknown")).strip().lower() or "unknown"
+    service = str(record.get("service", "-") or "-").strip().lower()
+    state = str(record.get("conn_state", "unknown") or "unknown").strip()
     return {
-        "duration": round(duration, 4),
-        "src_pkts": int(src_pkts),
-        "dst_pkts": int(dst_pkts),
-        "src_bytes": int(src_bytes),
-        "dst_bytes": int(dst_bytes),
-        "rate": round(rate, 3),
-        "src_ttl": 62,
-        "dst_ttl": 62,
-        "src_load": round(src_bytes / duration if duration > 0 else 0.0, 2),
-        "dst_load": round(dst_bytes / duration if duration > 0 else 0.0, 2),
-        "src_jitter": 0.0,
-        "dst_jitter": 0.0,
-        "pkt_size_mean": round(total_bytes / pkt_count, 2) if pkt_count else 0.0,
-        "srv_count": 1,
-        "dst_count": 1,
-        "src_count": 1,
+        "duration": duration,
+        "src_pkts": src_pkts,
+        "dst_pkts": dst_pkts,
+        "src_bytes": src_bytes,
+        "dst_bytes": dst_bytes,
+        "rate": rate,
+        "src_ttl": float("nan"),
+        "dst_ttl": float("nan"),
+        "src_load": src_bytes / duration if duration and duration > 0 else float("nan"),
+        "dst_load": dst_bytes / duration if duration and duration > 0 else float("nan"),
+        "src_jitter": float("nan"),
+        "dst_jitter": float("nan"),
+        "pkt_size_mean": total_bytes / pkt_count if pkt_count and pkt_count > 0 else float("nan"),
+        "srv_count": float("nan"),
+        "dst_count": float("nan"),
+        "src_count": float("nan"),
         "protocol": proto,
-        "service": str(record.get("service", "-") or "-"),
-        "state": str(record.get("conn_state", "CON") or "CON"),
+        "service": service,
+        "state": state,
         "src_ip": str(record.get("id.orig_h", record.get("orig_h", "unknown"))),
         "dst_ip": str(record.get("id.resp_h", record.get("resp_h", "unknown"))),
     }
-
-
-def simulated_row(rng: np.random.Generator) -> dict[str, Any]:
-    """Create one realistic flow for the live demo."""
-    categories = [
-        "Normal", "Normal", "Normal", "Normal", "Normal",
-        "DoS", "Exploits", "Fuzzers", "Reconnaissance", "Backdoor", "Generic",
-    ]
-    category = str(rng.choice(categories))
-    row = _profile_rows(rng, [category], UNSW_PROFILES)[0]
-    if row["label"] == 1:
-        row["src_ip"] = f"10.0.0.{int(rng.integers(18, 26))}"
-        row["dst_ip"] = f"10.0.1.{int(rng.integers(1, 26))}"
-    else:
-        row["src_ip"] = f"10.0.0.{int(rng.integers(1, 15))}"
-        row["dst_ip"] = f"10.0.1.{int(rng.integers(1, 21))}"
-    return row
 
 
 class Scorer:
@@ -220,7 +204,6 @@ class LiveMonitor:
         self._events: deque[dict[str, Any]] = deque(maxlen=400)
         self._feature_rows: deque[dict[str, float]] = deque(maxlen=200)
         self._scorer: Scorer | None = None
-        self._rng = np.random.default_rng()
         self._counter = 0
         self._state: dict[str, Any] = {
             "running": False,
@@ -320,14 +303,13 @@ class LiveMonitor:
         bundle_source: Path | str | bytes,
     ) -> dict[str, Any]:
         self.stop()
-        if mode == "zeek":
-            if not path:
-                raise ValueError("A Zeek conn.log path is required in zeek mode.")
-            log_path = Path(path).expanduser()
-            if not log_path.exists() or not log_path.is_file():
-                raise ValueError(f"Zeek log not found: {log_path}")
-        else:
-            log_path = None
+        if mode != "zeek":
+            raise ValueError("Only real Zeek conn.log monitoring is supported.")
+        if not path:
+            raise ValueError("A Zeek conn.log path is required.")
+        log_path = Path(path).expanduser()
+        if not log_path.exists() or not log_path.is_file():
+            raise ValueError(f"Zeek log not found: {log_path}")
 
         scorer = Scorer(bundle_source)
         self._stop = threading.Event()
@@ -355,6 +337,59 @@ class LiveMonitor:
         )
         self._thread.start()
         return self.status()
+
+    def ingest(
+        self,
+        lines: list[str],
+        analysis_id: int,
+        threshold: float,
+        bundle_source: Path | str | bytes,
+        source: str = "zeek-upload",
+    ) -> dict[str, Any]:
+        """Score real Zeek lines posted by the dashboard or the agent script."""
+        self.stop()
+        scorer = Scorer(bundle_source)
+        fields: list[str] | None = None
+        processed = 0
+        suspicious = 0
+        with self._lock:
+            self._events.clear()
+            self._feature_rows.clear()
+            self._scorer = scorer
+            self._state.update({
+                "running": False,
+                "mode": "zeek",
+                "path": None,
+                "analysis_id": analysis_id,
+                "threshold": threshold,
+                "started_at": datetime.now(timezone.utc).isoformat(),
+                "processed": 0,
+                "suspicious": 0,
+                "last_event": None,
+                "error": None,
+            })
+        for line in lines:
+            fields = parse_zeek_fields(line) or fields
+            record = parse_zeek_line(line, fields)
+            if record is None:
+                continue
+            row = zeek_record_to_row(record)
+            try:
+                result = scorer.score(row, threshold)
+            except Exception as exc:
+                with self._lock:
+                    self._state["error"] = f"Scoring error: {exc}"
+                continue
+            self._record(row, result, source)
+            processed += 1
+            if result["suspicious"]:
+                suspicious += 1
+        return {
+            "processed": processed,
+            "suspicious": suspicious,
+            "analysis_id": analysis_id,
+            "source": source,
+        }
 
     def stop(self) -> dict[str, Any]:
         self._stop.set()
@@ -392,10 +427,7 @@ class LiveMonitor:
                     if self._stop.is_set():
                         break
                     row = None
-                    if mode == "simulate":
-                        row = simulated_row(self._rng)
-                        processed_any = True
-                    elif handle is not None:
+                    if handle is not None:
                         line = handle.readline()
                         if not line:
                             break
@@ -420,6 +452,20 @@ class LiveMonitor:
                 handle.close()
 
     def _record(self, row: dict[str, Any], result: dict[str, Any], mode: str) -> None:
+        def safe_int(value: Any) -> int:
+            try:
+                number = float(value)
+                return int(number) if np.isfinite(number) else 0
+            except (TypeError, ValueError):
+                return 0
+
+        def safe_float(value: Any) -> float:
+            try:
+                number = float(value)
+                return number if np.isfinite(number) else 0.0
+            except (TypeError, ValueError):
+                return 0.0
+
         event = {
             "id": 0,
             "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -427,9 +473,9 @@ class LiveMonitor:
             "dst_ip": str(row.get("dst_ip", "unknown")),
             "protocol": str(row.get("protocol", "")),
             "service": str(row.get("service", "")),
-            "src_bytes": int(row.get("src_bytes", 0)),
-            "dst_bytes": int(row.get("dst_bytes", 0)),
-            "duration": float(row.get("duration", 0.0)),
+            "src_bytes": safe_int(row.get("src_bytes")),
+            "dst_bytes": safe_int(row.get("dst_bytes")),
+            "duration": safe_float(row.get("duration")),
             "score": result["score"],
             "anomaly_score": result["anomaly_score"],
             "attack_cat": result["attack_cat"],
@@ -441,11 +487,14 @@ class LiveMonitor:
             "narrative": result["narrative"],
             "source": mode,
         }
-        features = {
-            column: float(row.get(column, np.nan))
-            for column in CANONICAL_NUMERIC
-            if row.get(column) is not None
-        }
+        features = {}
+        for column in CANONICAL_NUMERIC:
+            try:
+                value = float(row.get(column, np.nan))
+            except (TypeError, ValueError):
+                value = float("nan")
+            if np.isfinite(value):
+                features[column] = value
         with self._lock:
             self._counter += 1
             event["id"] = self._counter
@@ -455,6 +504,7 @@ class LiveMonitor:
             if result["suspicious"]:
                 self._state["suspicious"] += 1
             self._state["last_event"] = event
+            analysis_id = self._state.get("analysis_id")
 
         db = SessionLocal()
         try:
@@ -476,6 +526,7 @@ class LiveMonitor:
                 mitre_tactic=event["mitre_tactic"],
                 narrative=event["narrative"],
                 source=mode,
+                analysis_id=analysis_id,
             ))
             db.commit()
         except Exception:

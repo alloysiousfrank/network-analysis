@@ -9,7 +9,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { Activity, CircleStop, Radio, ShieldAlert, Waves } from "lucide-react";
+import { Activity, CircleStop, Radio, ShieldAlert, Upload, Waves } from "lucide-react";
 import { api, errorMessage } from "../api";
 import { useAnalysis } from "../context/AnalysisContext";
 import {
@@ -34,13 +34,13 @@ export default function LiveMonitoring() {
   const [events, setEvents] = useState<LiveEvent[]>([]);
   const [history, setHistory] = useState<LiveEvent[]>([]);
   const [drift, setDrift] = useState<DriftReport | null>(null);
-  const [mode, setMode] = useState<"simulate" | "zeek">("simulate");
   const [path, setPath] = useState("/opt/zeek/logs/current/conn.log");
   const [intervalMs, setIntervalMs] = useState(900);
   const [threshold, setThreshold] = useState(0.95);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const initialised = useRef(false);
+  const fileRef = useRef<HTMLInputElement>(null);
 
   const load = useCallback(async () => {
     try {
@@ -73,8 +73,8 @@ export default function LiveMonitoring() {
     setError(null);
     try {
       const next = await api.startLive({
-        mode,
-        path: mode === "zeek" ? path : undefined,
+        mode: "zeek",
+        path,
         interval_ms: intervalMs,
         anomaly_threshold: threshold,
         analysis_id: selectedId ?? undefined,
@@ -85,6 +85,25 @@ export default function LiveMonitoring() {
       setError(errorMessage(err));
     } finally {
       setBusy(false);
+    }
+  };
+
+  const ingestLog = async (file: File | undefined) => {
+    if (!file || !selectedId) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await api.ingestLive(file, selectedId, threshold);
+      await load();
+      setEvents(await api.liveEvents(60));
+      if (result.processed === 0) {
+        setError("No Zeek records found. Use a conn.log with a #fields header or JSON lines.");
+      }
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+      if (fileRef.current) fileRef.current.value = "";
     }
   };
 
@@ -115,7 +134,7 @@ export default function LiveMonitoring() {
     <div className="space-y-6">
       <PageHeader
         title="Live Monitoring"
-        subtitle="Continuously score authorised network traffic. Use Zeek conn.log on a test network, or the built-in simulator to show the live pipeline without root access."
+        subtitle="Score real Zeek conn.log traffic from your authorised network. Upload a log, or tail it on a local server. Only real captured flows are processed."
         actions={
           running ? (
             <button className="btn-ghost text-rose-300" onClick={stop} disabled={busy}>
@@ -149,38 +168,33 @@ export default function LiveMonitoring() {
           subtitle={`Scored with analysis #${analysis.id} · ${analysis.report.active_model_label}`}
         >
           <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-            <div>
-              <label className="label mb-1.5 block">Source</label>
-              <select
-                className="input"
-                value={mode}
-                onChange={(event) => setMode(event.target.value as "simulate" | "zeek")}
+            <div className="xl:col-span-2">
+              <label className="label mb-1.5 block">Zeek conn.log path on this server</label>
+              <input
+                className="input font-mono text-xs"
+                value={path}
+                onChange={(event) => setPath(event.target.value)}
                 disabled={running}
-              >
-                <option value="simulate">Simulator (demo)</option>
-                <option value="zeek">Zeek conn.log file</option>
-              </select>
+                placeholder="/opt/zeek/logs/current/conn.log"
+              />
             </div>
-            {mode === "zeek" ? (
-              <div className="xl:col-span-2">
-                <label className="label mb-1.5 block">Zeek conn.log path</label>
-                <input
-                  className="input font-mono text-xs"
-                  value={path}
-                  onChange={(event) => setPath(event.target.value)}
-                  disabled={running}
-                  placeholder="/opt/zeek/logs/current/conn.log"
-                />
-              </div>
-            ) : (
-              <div className="xl:col-span-2">
-                <label className="label mb-1.5 block">A note on the simulator</label>
-                <p className="rounded-xl border border-line/60 bg-panel2/40 px-3 py-2 text-xs text-muted">
-                  The simulator creates realistic normal and attack flows. It shows the same pipeline that
-                  Zeek uses, but the traffic is synthetic.
-                </p>
-              </div>
-            )}
+            <div>
+              <label className="label mb-1.5 block">Or upload a real conn.log</label>
+              <button
+                className="btn-ghost w-full justify-center"
+                onClick={() => fileRef.current?.click()}
+                disabled={busy || running}
+              >
+                <Upload className="h-4 w-4" /> Score uploaded log
+              </button>
+              <input
+                ref={fileRef}
+                type="file"
+                accept=".log,.tsv,.json,.txt"
+                className="hidden"
+                onChange={(event) => ingestLog(event.target.files?.[0])}
+              />
+            </div>
             <div>
               <label className="label mb-1.5 block">Interval · {intervalMs} ms</label>
               <input
@@ -210,8 +224,9 @@ export default function LiveMonitoring() {
           </div>
           <p className="mt-3 text-xs text-muted">
             Zeek is free and open source. Install it on the capture host, run it on an authorised test
-            network, then point this field at the <span className="font-mono">conn.log</span> file. See
-            docs/LIVE_MONITORING.md.
+            network, then upload the <span className="font-mono">conn.log</span> or point this field at it
+            on a local server. For continuous remote capture, run the agent in
+            <span className="font-mono"> scripts/zeek_agent.py</span>. See docs/LIVE_MONITORING.md.
           </p>
         </Panel>
       )}
@@ -220,7 +235,7 @@ export default function LiveMonitoring() {
         <StatCard
           label="Monitor status"
           value={running ? "Running" : "Stopped"}
-          hint={status?.mode === "zeek" ? "Zeek conn.log" : "Simulator"}
+          hint="Zeek conn.log"
           tone={running ? "success" : "default"}
           icon={<Waves className="h-5 w-5" />}
         />
@@ -299,8 +314,8 @@ export default function LiveMonitoring() {
               <p className="mt-0.5 font-mono">sudo zeek -i eth0</p>
             </li>
             <li>
-              <span className="font-semibold text-ink">3. Point this page</span>
-              <p className="mt-0.5">Select the conn.log file and start monitoring.</p>
+              <span className="font-semibold text-ink">3. Send the log</span>
+              <p className="mt-0.5">Upload the conn.log, or run the agent to stream new lines.</p>
             </li>
             <li>
               <span className="font-semibold text-ink">4. Watch alerts</span>

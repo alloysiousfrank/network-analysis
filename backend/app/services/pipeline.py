@@ -3,6 +3,7 @@ Forest, hybrid decision logic, evaluation, SHAP explanations, graph analysis.
 """
 from __future__ import annotations
 
+import gc
 import io
 import time
 from dataclasses import dataclass, field
@@ -84,7 +85,7 @@ def build_preprocessor(num_cols: list[str], cat_cols: list[str]) -> ColumnTransf
     ], remainder="drop")
 
 
-def _make_supervised(name: str, y: np.ndarray):
+def _make_supervised(name: str, y: np.ndarray, light: bool = False):
     if name == "logistic_regression":
         return LogisticRegression(max_iter=1000, class_weight="balanced", random_state=RANDOM_STATE)
     if name == "decision_tree":
@@ -96,19 +97,19 @@ def _make_supervised(name: str, y: np.ndarray):
             pos = max(int((y == 1).sum()), 1)
             neg = max(int((y == 0).sum()), 1)
             return XGBClassifier(
-                n_estimators=220, max_depth=5, learning_rate=0.08,
+                n_estimators=120 if light else 220, max_depth=5, learning_rate=0.08,
                 subsample=0.9, colsample_bytree=0.9,
                 scale_pos_weight=neg / pos, eval_metric="logloss",
-                tree_method="hist", n_jobs=-1, random_state=RANDOM_STATE,
+                tree_method="hist", n_jobs=1, random_state=RANDOM_STATE,
             )
         except ImportError:
             return RandomForestClassifier(
-                n_estimators=200, max_depth=14, class_weight="balanced",
-                n_jobs=-1, random_state=RANDOM_STATE,
+                n_estimators=100 if light else 200, max_depth=12, class_weight="balanced",
+                n_jobs=1, random_state=RANDOM_STATE,
             )
     return RandomForestClassifier(
-        n_estimators=240, max_depth=16, class_weight="balanced",
-        n_jobs=-1, random_state=RANDOM_STATE,
+        n_estimators=100 if light else 240, max_depth=12 if light else 16,
+        class_weight="balanced", n_jobs=1, random_state=RANDOM_STATE,
     )
 
 
@@ -361,6 +362,8 @@ def run_analysis(
 
     num_cols = _numeric_features(working)
     cat_cols = _categorical_features(working)
+    # Keep the free 512 MB deployment inside memory on larger real datasets.
+    light = len(working) > 8000
     X = working[num_cols + cat_cols]
     y = working[LABEL_COL].to_numpy()
 
@@ -371,8 +374,8 @@ def run_analysis(
     test_df = working.loc[X_test.index].reset_index(drop=True)
 
     prep = build_preprocessor(num_cols, cat_cols)
-    X_train_t = prep.fit_transform(X_train)
-    X_test_t = prep.transform(X_test)
+    X_train_t = prep.fit_transform(X_train).astype(np.float32)
+    X_test_t = prep.transform(X_test).astype(np.float32)
     feature_names = [str(f).replace("num__", "").replace("cat__", "") for f in prep.get_feature_names_out()]
 
     # Train every baseline for the model comparison, then keep the requested one.
@@ -382,7 +385,7 @@ def run_analysis(
     active_pred = None
     active_train_seconds = 0.0
     for candidate in ["logistic_regression", "decision_tree", "random_forest", "xgboost"]:
-        clf = _make_supervised(candidate, y_train)
+        clf = _make_supervised(candidate, y_train, light=light)
         t0 = time.perf_counter()
         clf.fit(X_train_t, y_train)
         train_seconds = time.perf_counter() - t0
@@ -398,6 +401,9 @@ def run_analysis(
         if candidate == model_name:
             active_model, active_proba, active_pred = clf, proba, pred
             active_train_seconds = train_seconds
+        else:
+            del clf
+            gc.collect()
 
     if active_model is None:
         raise ValueError(f"Unknown model: {model_name}")
@@ -410,8 +416,8 @@ def run_analysis(
         cat_values = train_df.loc[attack_mask, CATEGORY_COL]
         if cat_values.nunique() >= 2 and len(cat_values) >= 30:
             cat_model = RandomForestClassifier(
-                n_estimators=160, max_depth=14, class_weight="balanced_subsample",
-                n_jobs=-1, random_state=RANDOM_STATE,
+                n_estimators=80 if light else 160, max_depth=12 if light else 14,
+                class_weight="balanced_subsample", n_jobs=1, random_state=RANDOM_STATE,
             )
             cat_model.fit(X_train_t[attack_mask.to_numpy()], cat_values)
             category_model_obj = cat_model
@@ -438,8 +444,9 @@ def run_analysis(
     # Unsupervised anomaly detection trained on normal traffic only.
     normal_train = X_train_t[y_train == 0]
     anomaly_model = IsolationForest(
-        n_estimators=220, contamination=min(0.08, max(0.01, 1 - y_train.mean())),
-        random_state=RANDOM_STATE, n_jobs=-1,
+        n_estimators=100 if light else 220,
+        contamination=min(0.08, max(0.01, 1 - y_train.mean())),
+        random_state=RANDOM_STATE, n_jobs=1,
     )
     anomaly_model.fit(normal_train)
     raw_train_scores = np.sort(-anomaly_model.score_samples(normal_train))
@@ -463,10 +470,11 @@ def run_analysis(
         if (known_train[LABEL_COL] == 1).sum() >= 10 and cat_counts.iloc[-1] >= 10:
             unseen_prep = build_preprocessor(num_cols, cat_cols)
             Xk = unseen_prep.fit_transform(known_train[num_cols + cat_cols])
-            known_clf = _make_supervised(model_name, known_train[LABEL_COL].to_numpy())
+            known_clf = _make_supervised(model_name, known_train[LABEL_COL].to_numpy(), light=light)
             known_clf.fit(Xk, known_train[LABEL_COL].to_numpy())
             unseen_anomaly = IsolationForest(
-                n_estimators=150, contamination=0.05, random_state=RANDOM_STATE, n_jobs=-1
+                n_estimators=80 if light else 150, contamination=0.05,
+                random_state=RANDOM_STATE, n_jobs=1
             )
             unseen_anomaly.fit(Xk[known_train[LABEL_COL].to_numpy() == 0])
             probe = test_df[test_df[CATEGORY_COL] == unseen_cat]
@@ -488,7 +496,7 @@ def run_analysis(
 
     # SHAP explanations for the chosen supervised model.
     rng = np.random.default_rng(RANDOM_STATE)
-    sample_size = min(SHAP_SAMPLE_SIZE, len(X_test_t))
+    sample_size = min(60 if light else SHAP_SAMPLE_SIZE, len(X_test_t))
     sample_idx = np.sort(rng.choice(len(X_test_t), size=sample_size, replace=False))
     shap_report = _shap_analysis(
         active_model, feature_names, X_test_t[sample_idx], sample_idx, test_df, active_proba[sample_idx]
@@ -668,7 +676,7 @@ def cross_dataset_evaluation(
     metrics.update({"train_seconds": round(train_seconds, 3), "model": MODEL_LABELS[model_name]})
 
     anomaly = IsolationForest(
-        n_estimators=180, contamination=0.05, random_state=RANDOM_STATE, n_jobs=-1
+        n_estimators=180, contamination=0.05, random_state=RANDOM_STATE, n_jobs=1
     )
     normal = X_train[y_train == 0]
     anomaly.fit(normal)

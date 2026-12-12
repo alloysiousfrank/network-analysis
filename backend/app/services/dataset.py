@@ -1,8 +1,9 @@
-"""Dataset loading, validation and demo-data generation.
+"""Real dataset loading and canonical feature mapping.
 
-The real UNSW-NB15 and CICIDS2017 files are not redistributed with this
-project. If a real file is uploaded, its columns are mapped onto the shared
-canonical schema so both datasets use the same feature space.
+The project does not generate traffic. It accepts the official UNSW-NB15 and
+CICIDS2017 CSV files, or any CSV with the same columns, and maps them onto one
+shared feature space. Missing values stay missing and are imputed by the
+training pipeline; the loader never invents values.
 """
 from __future__ import annotations
 
@@ -27,8 +28,9 @@ CATEGORY_COL = "attack_cat"
 FEATURES = CANONICAL_NUMERIC + CANONICAL_CATEGORICAL
 META_COLUMNS = CANONICAL_META
 
-# Aliases for the official UNSW-NB15 / CICIDS2017 column names (normalised).
+# Official UNSW-NB15 and CICIDS2017 column names, normalised to letters only.
 ALIASES: dict[str, str] = {
+    # Duration and packet/byte counters.
     "flowduration": "duration",
     "dur": "duration",
     "totalfwdpackets": "src_pkts",
@@ -41,6 +43,7 @@ ALIASES: dict[str, str] = {
     "dbytes": "dst_bytes",
     "flowbytess": "rate",
     "rate": "rate",
+    # Time-to-live and timing.
     "sttl": "src_ttl",
     "dttl": "dst_ttl",
     "flowiatsmean": "src_load",
@@ -49,11 +52,22 @@ ALIASES: dict[str, str] = {
     "flowiatstd": "src_jitter",
     "sjit": "src_jitter",
     "djit": "dst_jitter",
+    "bwdiatmean": "dst_load",
+    "bwdiatstd": "dst_jitter",
+    # Packet size and connection counts.
     "packetlengthmean": "pkt_size_mean",
+    "fwdpacketlengthmean": "pkt_size_mean",
     "smean": "pkt_size_mean",
     "ctdstltm": "dst_count",
     "ctsrcsrc": "src_count",
     "ctsrcsrvsrc": "srv_count",
+    "ctsrvsrc": "srv_count",
+    "ctsrcltm": "src_count",
+    "ctdstsrcltm": "dst_count",
+    "ctsrcdportltm": "src_count",
+    "ctdstsportltm": "dst_count",
+    "ctsrcsrvltm": "srv_count",
+    # Addresses and categories.
     "sourceip": "src_ip",
     "destinationip": "dst_ip",
     "srcip": "src_ip",
@@ -67,260 +81,48 @@ ALIASES: dict[str, str] = {
     "attackcategory": "attack_cat",
 }
 
-CICIDS_ATTACK_CATEGORIES = [
-    "DoS", "DDoS", "Brute Force", "Web Attack", "Bot", "Infiltration", "PortScan",
-]
-
-DEMO_ATTACKS = ["DoS", "Exploits", "Fuzzers", "Reconnaissance", "Backdoor", "Generic"]
+PROTOCOL_NUMBERS = {"1": "icmp", "6": "tcp", "17": "udp", "47": "gre", "50": "esp", "51": "ah"}
 
 
 def _norm(name: str) -> str:
     return "".join(ch for ch in str(name).lower() if ch.isalnum())
 
 
-def _synthetic_ips(rng: np.random.Generator, n: int, prefix: str) -> list[str]:
-    hosts = [f"{prefix}.{i}" for i in range(1, 26)]
-    return [hosts[rng.integers(0, len(hosts))] for _ in range(n)]
-
-
-UNSW_PROFILES: dict[str, dict] = {
-    "Normal": dict(
-        dur=(0.2, 3.0), pkts=(2, 26), dpkts=(1, 18), rate=(4, 240),
-        bpp=(55, 145), ttl=[62, 254], load=(1e2, 8e5), jitter=(0, 6),
-        srv=(1, 5), dstc=(1, 28), srcc=(1, 18),
-        proto=["tcp", "udp", "icmp"], p=[0.75, 0.22, 0.03],
-        service=["http", "dns", "ftp", "smtp", "ssh", "-"], sp=[0.36, 0.22, 0.08, 0.1, 0.08, 0.16],
-        state=["FIN", "CON", "INT", "REQ", "RST"], stp=[0.55, 0.3, 0.05, 0.05, 0.05],
-    ),
-    "DoS": dict(
-        dur=(0.02, 0.55), pkts=(70, 380), dpkts=(0, 9), rate=(500, 2800),
-        bpp=(60, 110), ttl=[31, 62], load=(2e4, 9e6), jitter=(4, 30),
-        srv=(1, 3), dstc=(5, 40), srcc=(45, 190),
-        proto=["tcp", "udp"], p=[0.85, 0.15],
-        service=["http", "dns", "-"], sp=[0.55, 0.3, 0.15],
-        state=["CON", "REQ", "INT"], stp=[0.5, 0.3, 0.2],
-    ),
-    "Exploits": dict(
-        dur=(0.6, 6.5), pkts=(6, 38), dpkts=(3, 28), rate=(40, 520),
-        bpp=(120, 320), ttl=[31, 62], load=(1e4, 8e6), jitter=(2, 14),
-        srv=(2, 9), dstc=(1, 20), srcc=(1, 14),
-        proto=["tcp"], p=[1.0],
-        service=["http", "ftp", "smtp", "ssh"], sp=[0.5, 0.2, 0.2, 0.1],
-        state=["FIN", "CON", "REQ"], stp=[0.45, 0.35, 0.2],
-    ),
-    "Fuzzers": dict(
-        dur=(0.15, 2.0), pkts=(3, 20), dpkts=(1, 10), rate=(15, 220),
-        bpp=(30, 75), ttl=[62, 254], load=(1e2, 3e5), jitter=(6, 26),
-        srv=(1, 4), dstc=(3, 30), srcc=(2, 25),
-        proto=["tcp", "udp"], p=[0.7, 0.3],
-        service=["http", "dns", "-"], sp=[0.4, 0.3, 0.3],
-        state=["INT", "REQ", "RST", "FIN"], stp=[0.4, 0.3, 0.2, 0.1],
-    ),
-    "Reconnaissance": dict(
-        dur=(0.01, 0.35), pkts=(1, 5), dpkts=(0, 3), rate=(180, 1400),
-        bpp=(35, 70), ttl=[31, 62, 254], load=(1e2, 4e5), jitter=(0, 4),
-        srv=(1, 2), dstc=(25, 110), srcc=(3, 30),
-        proto=["tcp", "udp", "icmp"], p=[0.6, 0.3, 0.1],
-        service=["-", "http", "dns"], sp=[0.7, 0.2, 0.1],
-        state=["REQ", "RST", "INT"], stp=[0.5, 0.3, 0.2],
-    ),
-    "Backdoor": dict(
-        dur=(1.5, 12.0), pkts=(3, 16), dpkts=(2, 12), rate=(1, 65),
-        bpp=(40, 90), ttl=[62, 254], load=(1e2, 2e5), jitter=(0, 7),
-        srv=(1, 3), dstc=(1, 12), srcc=(1, 9),
-        proto=["tcp"], p=[1.0],
-        service=["ssh", "smtp", "-"], sp=[0.4, 0.3, 0.3],
-        state=["FIN", "CON"], stp=[0.6, 0.4],
-    ),
-    "Generic": dict(
-        dur=(0.3, 3.5), pkts=(12, 65), dpkts=(6, 45), rate=(120, 950),
-        bpp=(50, 130), ttl=[62, 254], load=(2e4, 6e6), jitter=(9, 40),
-        srv=(2, 12), dstc=(2, 35), srcc=(5, 70),
-        proto=["tcp", "udp"], p=[0.8, 0.2],
-        service=["http", "dns", "smtp", "-"], sp=[0.45, 0.25, 0.15, 0.15],
-        state=["FIN", "CON", "INT"], stp=[0.5, 0.35, 0.15],
-    ),
-}
-
-CICIDS_PROFILES: dict[str, dict] = {
-    "Normal": dict(
-        dur=(0.1, 3.5), pkts=(2, 32), dpkts=(1, 28), rate=(3, 300),
-        bpp=(55, 170), ttl=[62, 254], load=(1e2, 2e6), jitter=(0, 9),
-        srv=(1, 8), dstc=(1, 30), srcc=(1, 22),
-        proto=["tcp", "udp"], p=[0.85, 0.15],
-        service=["http", "dns", "https", "ssh", "-"], sp=[0.4, 0.2, 0.25, 0.05, 0.1],
-        state=["FIN", "CON", "INT", "REQ"], stp=[0.5, 0.35, 0.1, 0.05],
-    ),
-    "DoS": dict(
-        dur=(0.02, 0.7), pkts=(55, 320), dpkts=(0, 12), rate=(700, 3600),
-        bpp=(60, 130), ttl=[31, 62], load=(3e4, 2e7), jitter=(5, 35),
-        srv=(1, 4), dstc=(5, 40), srcc=(50, 220),
-        proto=["tcp", "udp"], p=[0.8, 0.2],
-        service=["http", "https", "-"], sp=[0.55, 0.3, 0.15],
-        state=["CON", "REQ", "INT"], stp=[0.55, 0.3, 0.15],
-    ),
-    "DDoS": dict(
-        dur=(0.01, 0.4), pkts=(80, 400), dpkts=(0, 8), rate=(1000, 4200),
-        bpp=(60, 120), ttl=[31, 62], load=(4e4, 3e7), jitter=(6, 38),
-        srv=(1, 3), dstc=(8, 50), srcc=(70, 250),
-        proto=["tcp", "udp"], p=[0.75, 0.25],
-        service=["http", "https", "dns"], sp=[0.5, 0.35, 0.15],
-        state=["CON", "REQ", "INT"], stp=[0.5, 0.35, 0.15],
-    ),
-    "Brute Force": dict(
-        dur=(0.4, 4.0), pkts=(8, 45), dpkts=(5, 35), rate=(250, 1100),
-        bpp=(50, 95), ttl=[62, 254], load=(1e4, 4e6), jitter=(2, 12),
-        srv=(3, 15), dstc=(1, 12), srcc=(25, 90),
-        proto=["tcp"], p=[1.0],
-        service=["ssh", "ftp", "http"], sp=[0.5, 0.3, 0.2],
-        state=["FIN", "CON", "REQ"], stp=[0.45, 0.4, 0.15],
-    ),
-    "Web Attack": dict(
-        dur=(0.3, 3.0), pkts=(6, 40), dpkts=(4, 32), rate=(40, 480),
-        bpp=(90, 260), ttl=[62, 254], load=(1e4, 6e6), jitter=(3, 18),
-        srv=(2, 10), dstc=(1, 15), srcc=(1, 12),
-        proto=["tcp"], p=[1.0],
-        service=["http", "https"], sp=[0.6, 0.4],
-        state=["FIN", "CON"], stp=[0.55, 0.45],
-    ),
-    "Bot": dict(
-        dur=(2.0, 14.0), pkts=(3, 18), dpkts=(2, 14), rate=(1, 55),
-        bpp=(45, 85), ttl=[62, 254], load=(1e2, 2e5), jitter=(0, 6),
-        srv=(1, 3), dstc=(1, 10), srcc=(1, 6),
-        proto=["tcp", "udp"], p=[0.8, 0.2],
-        service=["ssh", "http", "-"], sp=[0.45, 0.3, 0.25],
-        state=["FIN", "CON"], stp=[0.6, 0.4],
-    ),
-    "Infiltration": dict(
-        dur=(0.8, 8.0), pkts=(10, 55), dpkts=(6, 40), rate=(60, 500),
-        bpp=(100, 300), ttl=[62, 254], load=(1e4, 9e6), jitter=(4, 22),
-        srv=(2, 8), dstc=(1, 18), srcc=(2, 20),
-        proto=["tcp"], p=[1.0],
-        service=["http", "https", "ftp", "smtp"], sp=[0.35, 0.35, 0.15, 0.15],
-        state=["FIN", "CON", "INT"], stp=[0.5, 0.35, 0.15],
-    ),
-    "PortScan": dict(
-        dur=(0.005, 0.25), pkts=(1, 4), dpkts=(0, 2), rate=(300, 1800),
-        bpp=(35, 65), ttl=[31, 62], load=(1e2, 3e5), jitter=(0, 3),
-        srv=(1, 2), dstc=(30, 120), srcc=(3, 30),
-        proto=["tcp", "udp"], p=[0.65, 0.35],
-        service=["-", "http"], sp=[0.8, 0.2],
-        state=["REQ", "RST"], stp=[0.6, 0.4],
-    ),
-}
-
-
-def _profile_rows(rng: np.random.Generator, cats: list[str], profiles: dict[str, dict]) -> list[dict]:
-    rows = []
-    categories = list(profiles)
-    for cat in cats:
-        p = profiles[cat]
-        dur = float(rng.uniform(*p["dur"]))
-        spkts = int(rng.integers(*p["pkts"]))
-        dpkts = int(rng.integers(*p["dpkts"]))
-        bpp_s = float(rng.uniform(*p["bpp"]))
-        bpp_d = float(rng.uniform(*p["bpp"]))
-        # Multiplicative noise keeps categories overlapping instead of separable.
-        noise = float(np.exp(rng.normal(0, 0.22)))
-        rows.append({
-            "duration": round(dur, 4),
-            "src_pkts": spkts,
-            "dst_pkts": dpkts,
-            "src_bytes": int(max(0, spkts * bpp_s * noise)),
-            "dst_bytes": int(max(0, dpkts * bpp_d * rng.uniform(0.8, 1.3))),
-            "rate": round(float(rng.uniform(*p["rate"]) * rng.uniform(0.7, 1.3)), 3),
-            "src_ttl": int(rng.choice(p["ttl"])),
-            "dst_ttl": int(rng.choice([62, 254, 0])),
-            "src_load": round(float(rng.uniform(*p["load"]) * noise), 2),
-            "dst_load": round(float(rng.uniform(*p["load"]) * rng.uniform(0.5, 1.2)), 2),
-            "src_jitter": round(float(rng.uniform(*p["jitter"]) * rng.uniform(0.6, 1.5)), 3),
-            "dst_jitter": round(float(rng.uniform(*p["jitter"]) * rng.uniform(0.5, 1.3)), 3),
-            "pkt_size_mean": round(float(rng.uniform(40, 180)), 2),
-            "srv_count": int(rng.integers(*p["srv"])),
-            "dst_count": int(rng.integers(*p["dstc"])),
-            "src_count": int(rng.integers(*p["srcc"])),
-            "protocol": str(rng.choice(p["proto"], p=p["p"])),
-            "service": str(rng.choice(p["service"], p=p["sp"])),
-            "state": str(rng.choice(p["state"], p=p["stp"])),
-            "src_ip": None,
-            "dst_ip": None,
-            "label": int(cat != "Normal"),
-            "attack_cat": cat,
-        })
-        # Corrupted labels: a small share is mislabelled to mimic real data noise.
-        if rng.random() < 0.025:
-            flipped = str(rng.choice([c for c in categories if c != cat]))
-            rows[-1]["label"] = int(flipped != "Normal")
-            rows[-1]["attack_cat"] = flipped
-    return rows
-
-
-def _assign_ips(df: pd.DataFrame, rng: np.random.Generator, src_prefix: str, dst_prefix: str) -> None:
-    """Give attack flows a small set of sources so the graph has real structure."""
-    src_ips, dst_ips = [], []
-    for label in df["label"].to_numpy():
-        if label == 1:
-            src_ips.append(f"{src_prefix}.{int(rng.integers(18, 26))}")
-            dst_ips.append(f"{dst_prefix}.{int(rng.integers(1, 26))}")
-        else:
-            src_ips.append(f"{src_prefix}.{int(rng.integers(1, 15))}")
-            dst_ips.append(f"{dst_prefix}.{int(rng.integers(1, 21))}")
-    df["src_ip"] = src_ips
-    df["dst_ip"] = dst_ips
-
-
-def generate_unsw_like(n: int = 6000, seed: int = 42) -> pd.DataFrame:
-    """Generate realistic, UNSW-NB15-shaped synthetic traffic for the demo."""
-    rng = np.random.default_rng(seed)
-    n_attack = int(n * 0.4)
-    cats = ["Normal"] * (n - n_attack) + list(rng.choice(DEMO_ATTACKS, n_attack))
-    rng.shuffle(cats)
-    df = pd.DataFrame(_profile_rows(rng, list(cats), UNSW_PROFILES))
-    _assign_ips(df, rng, "10.0.0", "10.0.1")
-    return df
-
-
-def generate_cicids_like(n: int = 5000, seed: int = 7) -> pd.DataFrame:
-    """Synthetic CICIDS2017-shaped traffic using the same canonical schema."""
-    rng = np.random.default_rng(seed)
-    n_attack = int(n * 0.34)
-    cats = ["Normal"] * (n - n_attack) + list(rng.choice(CICIDS_ATTACK_CATEGORIES, n_attack))
-    rng.shuffle(cats)
-    df = pd.DataFrame(_profile_rows(rng, list(cats), CICIDS_PROFILES))
-    _assign_ips(df, rng, "192.168.0", "172.16.0")
-    return df
-
-
 def _normalise_columns(df: pd.DataFrame) -> pd.DataFrame:
+    canonical = {_norm(c): c for c in FEATURES + META_COLUMNS + [LABEL_COL, CATEGORY_COL]}
     renamed: dict[str, str] = {}
+    used: set[str] = set()
     for col in df.columns:
         key = _norm(col)
-        if key in ALIASES:
-            renamed[col] = ALIASES[key]
-        elif key in {_norm(c) for c in FEATURES + META_COLUMNS + [LABEL_COL, CATEGORY_COL]}:
-            renamed[col] = next(
-                c for c in FEATURES + META_COLUMNS + [LABEL_COL, CATEGORY_COL]
-                if _norm(c) == key
-            )
+        target = ALIASES.get(key) or canonical.get(key)
+        # Real files often contain two columns for the same concept. Keep the
+        # first one so the canonical frame never has duplicate column names.
+        if target and target not in used:
+            renamed[col] = target
+            used.add(target)
     return df.rename(columns=renamed)
 
 
 def normalize_dataset(df: pd.DataFrame) -> pd.DataFrame:
-    """Map arbitrary UNSW/CICIDS CSV onto the canonical schema."""
+    """Map a real UNSW-NB15/CICIDS2017 CSV onto the canonical schema."""
     df = _normalise_columns(df.copy())
     out = pd.DataFrame(index=df.index)
 
     for col in CANONICAL_NUMERIC:
         out[col] = pd.to_numeric(df[col], errors="coerce") if col in df.columns else np.nan
     for col in CANONICAL_CATEGORICAL:
-        out[col] = df[col].astype(str).str.lower() if col in df.columns else "unknown"
+        out[col] = df[col].astype(str).str.strip().str.lower() if col in df.columns else "unknown"
     for col in CANONICAL_META:
-        out[col] = df[col].astype(str) if col in df.columns else "unknown"
+        out[col] = df[col].astype(str).str.strip() if col in df.columns else "unknown"
 
-    # Label handling: label_raw keeps original text for attack-category inference.
+    # CICIDS2017 sometimes stores the IP protocol as a number.
+    if "protocol" in out.columns:
+        out["protocol"] = out["protocol"].replace(PROTOCOL_NUMBERS)
+
+    # Label handling: label_raw keeps the original text for category inference.
     raw = df["label_raw"].astype(str) if "label_raw" in df.columns else pd.Series("", index=df.index)
     if CATEGORY_COL in df.columns:
-        out[CATEGORY_COL] = df[CATEGORY_COL].astype(str)
+        out[CATEGORY_COL] = df[CATEGORY_COL].astype(str).str.strip()
     else:
         text = raw.str.strip()
         normal_mask = text.str.lower().isin(["0", "normal", "benign", "nan", ""])
@@ -359,4 +161,7 @@ def save_dataset(df: pd.DataFrame, filename: str) -> Path:
 
 
 def load_dataset(path: str) -> pd.DataFrame:
-    return pd.read_csv(path)
+    try:
+        return pd.read_csv(path)
+    except UnicodeDecodeError:
+        return pd.read_csv(path, encoding="latin-1")

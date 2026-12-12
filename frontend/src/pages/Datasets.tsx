@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { CloudUpload, Database, Eye, FlaskConical, Play, RefreshCcw } from "lucide-react";
+import { CloudUpload, Database, Eye, Play, RefreshCcw } from "lucide-react";
 import { api, errorMessage, type PreviewResponse } from "../api";
 import {
   Badge,
@@ -34,19 +34,6 @@ export default function Datasets() {
 
   useEffect(load, []);
 
-  const createDemo = async (kind: "unsw" | "cicids") => {
-    setBusy(kind);
-    setError(null);
-    try {
-      await api.createDemoDataset(kind);
-      load();
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setBusy(null);
-    }
-  };
-
   const upload = async (file: File | undefined) => {
     if (!file) return;
     setBusy("upload");
@@ -78,25 +65,11 @@ export default function Datasets() {
     <div className="space-y-6">
       <PageHeader
         title="Dataset Collection"
-        subtitle="Upload UNSW-NB15 or CICIDS2017 CSV files, or generate a synthetic demo with the same canonical schema. Uploaded files are mapped to 19 shared features."
+        subtitle="Upload the real UNSW-NB15 or CICIDS2017 CSV files. Every row, label and value comes from the public dataset. Files are mapped to 19 shared features; the loader never invents data."
         actions={
           <>
             <button className="btn-ghost" onClick={load} disabled={loading}>
               <RefreshCcw className="h-4 w-4" /> Refresh
-            </button>
-            <button
-              className="btn-ghost"
-              onClick={() => createDemo("unsw")}
-              disabled={busy !== null}
-            >
-              <FlaskConical className="h-4 w-4" /> UNSW demo
-            </button>
-            <button
-              className="btn-ghost"
-              onClick={() => createDemo("cicids")}
-              disabled={busy !== null}
-            >
-              <FlaskConical className="h-4 w-4" /> CICIDS demo
             </button>
             <button
               className="btn-primary"
@@ -123,7 +96,7 @@ export default function Datasets() {
       ) : datasets.length === 0 ? (
         <EmptyState
           title="No datasets"
-          message="Upload a network traffic CSV or create a demo dataset to begin."
+          message="Upload a real UNSW-NB15 or CICIDS2017 CSV to begin. Download links are in the README."
         />
       ) : (
         <Panel title="Available datasets" subtitle={`${datasets.length} datasets ready for analysis`}>
@@ -154,7 +127,7 @@ export default function Datasets() {
                       </div>
                     </td>
                     <td className="td">
-                      {dataset.is_demo ? <Badge tone="violet">Demo</Badge> : <Badge tone="cyan">Upload</Badge>}
+                      <Badge tone="cyan">{dataset.source}</Badge>
                     </td>
                     <td className="td">{num(dataset.rows)}</td>
                     <td className="td">{dataset.columns}</td>

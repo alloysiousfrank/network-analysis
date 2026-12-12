@@ -68,15 +68,29 @@ tail -F conn.log
 Zeek writes `conn.log` in the working directory, or under
 `/opt/zeek/logs/current/conn.log` when installed from the package.
 
-## 3. Start monitoring in NetSentry AI
+## 3. Send the real log to NetSentry AI
 
-1. Run an analysis first. The live monitor needs a saved model bundle.
-2. Open **Live Monitoring**.
-3. Choose **Zeek conn.log file**.
-4. Enter the path, for example `/opt/zeek/logs/current/conn.log`.
-5. Set the interval and anomaly threshold, then press **Start monitoring**.
+Run an analysis first. The live monitor needs a saved model bundle.
 
-The same thing through the API:
+### Option A: upload the log (works on Render)
+
+1. Open **Live Monitoring**.
+2. Set the anomaly threshold.
+3. Press **Score uploaded log** and choose the `conn.log`.
+
+The API request:
+
+```bash
+curl -X POST https://netsentry-api-xs0x.onrender.com/api/live/ingest \
+  -F "file=@conn.log" \
+  -F "analysis_id=1" \
+  -F "anomaly_threshold=0.95"
+```
+
+### Option B: tail the log on a local server
+
+1. Enter the path, for example `/opt/zeek/logs/current/conn.log`.
+2. Set the interval and threshold, then press **Start monitoring**.
 
 ```bash
 curl -X POST http://localhost:8000/api/live/start \
@@ -84,7 +98,21 @@ curl -X POST http://localhost:8000/api/live/start \
   -d '{"mode":"zeek","path":"/opt/zeek/logs/current/conn.log","interval_ms":500,"anomaly_threshold":0.95}'
 ```
 
-Stop with `POST /api/live/stop`. Read the last events with
+### Option C: stream from the capture host
+
+Use the agent on the machine that runs Zeek. It tails the log and posts new
+lines every few seconds. This gives continuous real live scoring on Render.
+
+```bash
+python scripts/zeek_agent.py \
+  --api https://netsentry-api-xs0x.onrender.com \
+  --analysis-id 1 \
+  --log /opt/zeek/logs/current/conn.log
+```
+
+Add `--from-start` to send the existing lines first.
+
+Stop a server-side tail with `POST /api/live/stop`. Read the last events with
 `GET /api/live/events`. Stored events are available at `GET /api/live/history`.
 
 ## 4. Feature mapping
@@ -99,23 +127,17 @@ Stop with `POST /api/live/stop`. Read the last events with
 | `service` | `service` |
 | `conn_state` | `state` |
 | `id.orig_h`, `id.resp_h` | `src_ip`, `dst_ip` |
-| not in conn.log | TTL, jitter, counts (imputed or defaulted) |
+| not in conn.log | TTL, jitter, counts (left missing) |
 
-Zeek does not provide every training feature. The saved imputer fills the gaps.
-This is documented as a limitation: live scores are less precise than offline
-scores on a full dataset.
+Zeek does not provide every training feature. Those fields stay missing and the
+saved imputer fills them. The parser does not write default TTL, jitter or
+count values. This is documented as a limitation: live scores are less precise
+than offline scores on a full dataset.
 
-## 5. Simulator mode
-
-Without root access, choose **Simulator (demo)**. It generates realistic normal
-and attack flows in process and pushes them through the same parser, model and
-alert logic. Use it for the demonstration; use Zeek for the live-capture
-evidence in the report.
-
-## 6. Safety and scope
+## 5. Safety and scope
 
 - Only monitor networks you are authorised to test.
 - Live alerts are investigation leads, not proof of an attack.
 - Keep one backend worker while live monitoring runs (the monitor state is in
   process memory).
-- Test the deployment with the simulator before connecting a real interface.
+- Test with a short real `conn.log` capture before a long run.

@@ -12,7 +12,7 @@
 Render free instances sleep after inactivity and reset their filesystem on
 restart. Datasets (CSV bytes), model bundles and alerts are stored in
 PostgreSQL, so a restart does not lose analyses and live monitoring still
-works. Demo datasets regenerate if their file is missing.
+works. Upload a real CSV before the first analysis.
 
 The project is split into two deployments:
 
@@ -53,8 +53,8 @@ git push -u origin main
 - Add a PostgreSQL instance and connect `DATABASE_URL` to it.
 - Add `CORS_ORIGINS`.
 
-The API seeds two demo datasets on first start. The container filesystem is
-ephemeral on the free plan, so the demo data and model files are recreated
+The API starts with an empty database. The container filesystem is
+ephemeral on the free plan, so dataset files and model files are recreated
 after a restart. Connect PostgreSQL for persistent analysis records.
 
 **Live monitoring** needs a persistent process. Render free web services sleep
@@ -102,4 +102,4 @@ docker compose up --build
 ```
 
 Frontend on <http://localhost:3000>, API on <http://localhost:8000>. This is the
-best option for the live-monitoring demo because the backend does not sleep.
+best option for long live monitoring because the backend does not sleep.

@@ -5,7 +5,6 @@ export interface Dataset {
   description: string;
   rows: number;
   columns: number;
-  is_demo: boolean;
   created_at: string;
 }
 
@@ -248,7 +247,7 @@ export interface LiveEvent {
 
 export interface LiveStatus {
   running: boolean;
-  mode: "simulate" | "zeek" | null;
+  mode: "zeek" | null;
   path: string | null;
   analysis_id: number | null;
   threshold: number;

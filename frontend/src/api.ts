@@ -32,8 +32,6 @@ export interface CrossEvalResult {
 export const api = {
   health: () => client.get<{ status: string }>("/api/health").then((r) => r.data),
   datasets: () => client.get<Dataset[]>("/api/datasets").then((r) => r.data),
-  createDemoDataset: (kind: "unsw" | "cicids", rows = 6000) =>
-    client.post<Dataset>(`/api/datasets/demo/${kind}`, null, { params: { rows } }).then((r) => r.data),
   uploadDataset: (file: File) => {
     const form = new FormData();
     form.append("file", file);
@@ -66,12 +64,24 @@ export const api = {
   liveHistory: (limit = 100) =>
     client.get<LiveEvent[]>("/api/live/history", { params: { limit } }).then((r) => r.data),
   startLive: (payload: {
-    mode: "simulate" | "zeek";
+    mode: "zeek";
     path?: string;
     interval_ms: number;
     anomaly_threshold: number;
     analysis_id?: number;
   }) => client.post<LiveStatus>("/api/live/start", payload).then((r) => r.data),
+  ingestLive: (file: File, analysisId: number, threshold = 0.95) => {
+    const form = new FormData();
+    form.append("file", file);
+    form.append("analysis_id", String(analysisId));
+    form.append("anomaly_threshold", String(threshold));
+    return client
+      .post<{ processed: number; suspicious: number }>("/api/live/ingest", form, {
+        headers: { "Content-Type": "multipart/form-data" },
+        timeout: 300000,
+      })
+      .then((r) => r.data);
+  },
   stopLive: () => client.post<LiveStatus>("/api/live/stop").then((r) => r.data),
   liveDrift: () => client.get<DriftReport>("/api/live/drift").then((r) => r.data),
   incidents: (limit = 20) =>

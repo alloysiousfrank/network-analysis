@@ -33,6 +33,7 @@ def _light_migrations() -> None:
     tables = set(inspector.get_table_names())
     additions = [
         ("datasets", "payload", "BYTEA"),
+        ("live_events", "analysis_id", "INTEGER"),
         ("alerts", "mitre_technique", "VARCHAR(20) DEFAULT ''"),
         ("alerts", "mitre_tactic", "VARCHAR(60) DEFAULT ''"),
         ("alerts", "feedback", "VARCHAR(20) DEFAULT 'unknown'"),

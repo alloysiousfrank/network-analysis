@@ -16,7 +16,8 @@ It has two entry points:
 
 1. **Dataset analysis** — upload a CSV (UNSW-NB15, CICIDS2017 or compatible).
 2. **Live monitoring** — score a Zeek `conn.log` from an authorised test
-   network, or use the built-in simulator.
+   network: upload the conn.log, tail it on the server, or stream it with the
+   agent.
 
 The project is an investigation aid. It does not block traffic, and an anomaly
 is never presented as a confirmed attack.
@@ -82,7 +83,7 @@ is never presented as a confirmed attack.
 ```
 Zeek conn.log ──tail──┐
                       ├── parse ── canonical row ── saved preprocessor ── models
-simulator ────────────┘                                   │
+Zeek agent ───────────┘                                   │
                                                           ▼
                               probability + anomaly percentile + category
                                                           │
@@ -103,7 +104,8 @@ Supported sources:
 - **UNSW-NB15** — official CSV files.
 - **CICIDS2017** — MachineLearningCSV / generated flow CSV.
 - **CIC IoT 2023** — optional future extension.
-- **Synthetic demo** — generated with the same schema for demonstration.
+- **Real CSV sample** — real rows from the public dataset, included for tests
+  and the free deployment. See `data/real/README.md`.
 
 The real files are **not** redistributed. `backend/data/README.md` explains how
 to download and upload them.
@@ -309,8 +311,8 @@ maps Zeek fields to the canonical schema.
 | id.orig_h, id.resp_h | src_ip, dst_ip |
 
 Zeek does not provide TTL, jitter or connection counts. These are defaulted or
-imputed, and this limitation is documented. The simulator uses the same path so
-the full pipeline can be demonstrated without a capture interface.
+imputed, and this limitation is documented. Fields Zeek does not export stay
+missing; the parser does not invent TTL, jitter or count values.
 
 Only capture traffic on a network you own or have written permission to monitor.
 
@@ -356,8 +358,8 @@ React 18 + TypeScript + Vite + Tailwind CSS. Pages:
 | Page | Purpose |
 |---|---|
 | Security Overview | traffic totals, attack mix, model comparison, recent alerts |
-| Dataset Analysis | upload, demo data, preview |
-| Live Monitoring | Zeek/simulator, live risk stream, drift, events |
+| Dataset Analysis | real CSV upload, preview |
+| Live Monitoring | real Zeek upload/tail/agent, live risk stream, drift, events |
 | Threat Detection | run analysis, metrics, confusion matrices, categories |
 | Unknown Anomalies | anomaly metrics, distribution, unseen-attack experiment |
 | Investigation Alerts | incidents, feedback, alert queue and notes |
@@ -393,14 +395,15 @@ analysis.
 
 Free-tier notes: Render sleeps when idle, and its filesystem resets on restart.
 The database stores dataset payloads, model artifacts and alerts, so analyses
-and live monitoring survive a restart. Demo datasets regenerate on demand if
-their CSV file is gone. The first request after sleep is slow.
+and live monitoring survive a restart. A dataset without a file or payload must
+be uploaded again. The first request after sleep is slow.
 
 ---
 
 ## 19. Limits and ethics
 
-- Demo data is synthetic. It is not research evidence.
+- The 10,000-row sample is real but small. Use the full official file for the
+  paper, on a machine with at least 1 GB free memory.
 - Zeek lacks some training features, so live precision differs from offline.
 - SHAP explains the model, not ground truth.
 - Unknown anomalies are leads, not confirmed attacks.

@@ -38,8 +38,8 @@ const STACK = [
   },
   {
     layer: "Live capture",
-    tools: "Zeek conn.log, built-in simulator",
-    why: "Zeek is free, open source and writes structured connection logs. The same canonical feature schema is reused, so live and offline scores are comparable.",
+    tools: "Zeek conn.log, upload or tail agent",
+    why: "Zeek is free, open source and writes structured connection logs. The same canonical feature schema is reused, so live and offline scores are comparable. Only real captured flows are scored.",
   },
   {
     layer: "Backend",
@@ -76,7 +76,7 @@ const UNIQUE = [
   },
   {
     title: "Incident correlation",
-    body: "Alerts from one source IP are grouped into one incident with a risk score, attack categories and MITRE techniques. Analysts see a campaign, not 40 separate rows.",
+    body: "Real Zeek alerts from one source IP are grouped into one incident with a risk score, attack categories and MITRE techniques. Dataset files without IP columns show no incident instead of a made-up host.",
     icon: Workflow,
   },
   {
@@ -112,7 +112,7 @@ export default function About() {
       <Panel title="The pipeline in eight steps" subtitle="What happens from a CSV or a live flow to an alert">
         <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
           {[
-            ["1. Intake", "Read a CSV or a Zeek flow and map column names onto the 19 shared features."],
+            ["1. Intake", "Read a real UNSW-NB15/CICIDS2017 CSV or a Zeek flow and map column names onto the 19 shared features."],
             ["2. Clean", "Drop duplicates, replace invalid numbers, impute missing values, encode categories and scale numerics."],
             ["3. Split", "Stratified train/test split. The preprocessor fits on training rows only, which prevents data leakage."],
             ["4. Learn", "Train four supervised models, plus a multi-class attack-category model."],
@@ -202,7 +202,7 @@ export default function About() {
       <div className="grid gap-4 lg:grid-cols-2">
         <Panel title="How to use it" subtitle="Dataset analysis">
           <ol className="space-y-2 text-sm text-muted">
-            <li>1. Open <span className="text-ink">Dataset Analysis</span> and upload a CSV or create a demo.</li>
+            <li>1. Open <span className="text-ink">Dataset Analysis</span> and upload a real UNSW-NB15 or CICIDS2017 CSV.</li>
             <li>2. Open <span className="text-ink">Threat Detection</span>, pick a model and threshold, then run.</li>
             <li>3. Read the metrics, confusion matrix and attack categories.</li>
             <li>4. Review alerts, group incidents, and record feedback.</li>
@@ -212,15 +212,15 @@ export default function About() {
         <Panel title="How to use it" subtitle="Live monitoring">
           <ol className="space-y-2 text-sm text-muted">
             <li>1. Run an analysis first. Live scoring reuses its model.</li>
-            <li>2. Install Zeek on an authorised test host, or use the simulator.</li>
-            <li>3. Open <span className="text-ink">Live Monitoring</span>, choose the source and start.</li>
+            <li>2. Install Zeek on an authorised test host and capture real traffic.</li>
+            <li>3. Open <span className="text-ink">Live Monitoring</span>, upload the conn.log or start the tail agent.</li>
             <li>4. Watch the risk stream, drift card and event table.</li>
             <li>5. Confirm or reject alerts. Use the feedback summary to judge quality.</li>
           </ol>
         </Panel>
       </div>
 
-      <Panel title="Production practices" subtitle="This is more than a demo">
+      <Panel title="Production practices" subtitle="Real data, real limits, no synthetic fill">
         <div className="grid gap-2 text-xs text-muted sm:grid-cols-2 xl:grid-cols-4">
           {[
             "Typed API contracts with Pydantic",
@@ -246,7 +246,7 @@ export default function About() {
       <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
         <Badge tone="violet">Anomalies are leads</Badge>
         <Badge tone="amber">Only capture authorised networks</Badge>
-        <Badge tone="cyan">Synthetic demo data is not research evidence</Badge>
+        <Badge tone="cyan">Real UNSW-NB15 and CICIDS2017 data only</Badge>
         <span>Full technical detail is in docs/ARCHITECTURE.md.</span>
       </div>
     </div>

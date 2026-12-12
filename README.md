@@ -30,7 +30,7 @@ a restart. The first request after sleep is slow.
 ## System architecture
 
 ```
-CSV upload / demo data        Zeek conn.log (live)
+Real CSV upload               Zeek conn.log (live)
         │                            │
         ▼                            ▼
         └────────────┬───────────────┘
@@ -66,8 +66,8 @@ XGBoost                           against normal training data
 
 ## Features
 
-- **Dataset intake** — upload CSV, or create a synthetic UNSW-NB15 / CICIDS2017
-  demo with the official schema. Column-alias mapping aligns both datasets.
+- **Dataset intake** — upload the real UNSW-NB15 or CICIDS2017 CSV. Column-alias
+  mapping aligns both datasets. No synthetic rows are generated.
 - **Known-attack detection** — Logistic Regression, Decision Tree, Random
   Forest and XGBoost, trained side by side for comparison.
 - **Attack categories** — a multi-class Random Forest labels detected attacks
@@ -81,7 +81,7 @@ XGBoost                           against normal training data
   contributions, plus plain-language evidence from feature deviations.
 - **MITRE ATT&CK mapping** — each detected category links to a technique and
   tactic for analyst context.
-- **Incident correlation** — alerts from one source IP group into one incident
+- **Incident correlation** — real Zeek alerts from one source IP group into one incident
   with a risk score and category mix.
 - **Analyst feedback loop** — confirm or reject alerts, then measure precision
   on reviewed alerts and false positives by category.
@@ -93,7 +93,7 @@ XGBoost                           against normal training data
   false-positive rate, confusion matrices, timing, unseen-attack experiment and
   UNSW ↔ CICIDS cross-dataset evaluation.
 - **Live monitoring** — tail a **Zeek** `conn.log` from an authorised test
-  network, or use the built-in simulator. Flows are mapped to the canonical
+  network, then upload the conn.log or run the streaming agent. Flows are mapped to the canonical
   features, scored continuously and shown in real time. Zeek is free, open
   source and writes structured logs; CICFlowMeter remains an alternative.
 - **Investigation workflow** — alert queue with priority, status and analyst
@@ -105,7 +105,7 @@ XGBoost                           against normal training data
 
 | Layer | Technology |
 |---|---|
-| Datasets | UNSW-NB15, CICIDS2017 (+ synthetic demo generator) |
+| Datasets | real UNSW-NB15 and CICIDS2017 CSV files |
 | Data processing | pandas, NumPy, SciPy, scikit-learn |
 | ML | scikit-learn, XGBoost |
 | Anomaly detection | Isolation Forest |
@@ -131,8 +131,8 @@ pip install -r requirements.txt
 uvicorn app.main:app --reload --port 8000
 ```
 
-The API seeds two demo datasets on first start and serves Swagger docs at
-<http://localhost:8000/docs>.
+The API starts with an empty database and serves Swagger docs at
+<http://localhost:8000/docs>. Upload a real CSV to begin.
 
 ```bash
 # 2. Frontend (new terminal)
@@ -145,7 +145,7 @@ Open <http://localhost:3000>. Vite proxies `/api` to port 8000.
 
 ### Run an analysis
 
-1. Open **Datasets** and use the seeded demo, or upload a CSV.
+1. Open **Datasets** and upload the real UNSW-NB15 or CICIDS2017 CSV.
 2. Open **Known Attack Detection**, pick the dataset and model, set the anomaly
    threshold, and press **Run analysis**.
 3. Explore the overview, alerts, SHAP explanations, graph and performance pages.
@@ -162,10 +162,17 @@ docker compose up --build
 
 ## Real datasets
 
-The official files are not redistributed. See
-[`backend/data/README.md`](backend/data/README.md) for download links and
-upload instructions. The synthetic demo data lets the application run without
-registration, but **research results must use the real datasets**.
+The full official files are not redistributed. This repository includes two
+small **real** samples for tests and a quick start:
+
+- `data/real/unsw_nb15_real_sample_10000.csv` — 10,000 real UNSW-NB15 rows,
+  stratified by attack category.
+- `data/real/cicids2017_ddos_real_sample_5000.csv` — 5,000 real CICIDS2017
+  Friday-DDoS rows.
+
+Sources, original row counts, SHA-256 checksums and citations are in
+[`data/real/README.md`](data/real/README.md). Upload the full official files for
+the final research numbers. The pipeline never generates rows.
 
 Shared canonical features (19):
 
@@ -180,7 +187,6 @@ src_count, protocol, service, state`
 | GET | `/api/health` | Service status |
 | GET | `/api/datasets` | List datasets |
 | POST | `/api/datasets/upload` | Upload and map a CSV |
-| POST | `/api/datasets/demo/{unsw\|cicids}` | Generate demo data |
 | GET | `/api/datasets/{id}/preview` | Preview rows |
 | POST | `/api/analyses` | Run the hybrid pipeline |
 | GET | `/api/analyses` | Analysis history |
@@ -194,7 +200,9 @@ src_count, protocol, service, state`
 | GET | `/api/analyses/{id}/export.json` | Full report download |
 | GET | `/api/analyses/{id}/export/metrics.csv` | Metrics download |
 | GET | `/api/analyses/{id}/export/alerts.csv` | Alerts download |
-| POST | `/api/live/start` | Start Zeek tail or simulator |
+| POST | `/api/live/start` | Tail a Zeek conn.log on the server |
+| POST | `/api/live/ingest` | Upload a real Zeek conn.log and score it |
+| POST | `/api/live/ingest/lines` | Stream real Zeek lines from the agent |
 | POST | `/api/live/stop` | Stop live monitoring |
 | GET | `/api/live/status` | Monitor counters and state |
 | GET | `/api/live/events` | Recent in-memory live events |
@@ -218,8 +226,11 @@ same held-out split, so the combination can be judged rather than assumed.
 | Graph investigation | Which devices and relationships carry suspicious traffic? |
 | Timing | How fast is the pipeline? |
 
-The demo data is synthetic. Use the real datasets for the final-year report and
-paper. Reported numbers in the UI depend on the uploaded data.
+All reported numbers come from the uploaded real data. The repository sample
+produces 8,171 unique rows after deduplication. The full UNSW-NB15 training
+partition was also run locally: Random Forest F1 **0.9193**, XGBoost F1
+**0.9251**, hybrid F1 **0.9087** on 25,543 held-out rows. Full details are in
+[docs/METHODOLOGY.md](docs/METHODOLOGY.md).
 
 ## Project structure
 
@@ -227,17 +238,16 @@ paper. Reported numbers in the UI depend on the uploaded data.
 backend/
   app/
     api.py              REST routes
-    main.py             FastAPI app + startup seed
+    main.py             FastAPI app
     config.py           paths, thresholds, CORS
     database.py         SQLAlchemy engine/session
     models.py           Dataset, Analysis, Alert
     schemas.py          Pydantic contracts
     services/
-      dataset.py        demo generators, CSV normalization, aliases
+      dataset.py        real CSV normalization, aliases
       pipeline.py       preprocessing, supervised + anomaly, hybrid, SHAP, graph
-      live.py           Zeek conn.log tail, simulator, live scoring, drift
+      live.py           Zeek conn.log parsing, scoring, drift, ingest
       mitre.py          ATT&CK category mapping
-      bootstrap.py      first-run demo seeding
   tests/                pytest API, pipeline and live tests
 frontend/
   src/
@@ -260,16 +270,17 @@ docs/METHODOLOGY.md
 
 ## Live monitoring
 
-The **Live Monitoring** page scores traffic continuously. Choose:
+The **Live Monitoring** page scores real traffic from an authorised network.
+It accepts only Zeek output:
 
-- **Simulator (demo)** — no root, no capture interface; shows the full live
-  pipeline with realistic synthetic flows.
-- **Zeek conn.log** — tail a log from an authorised test network. Zeek is free
-  and open source; see [docs/LIVE_MONITORING.md](docs/LIVE_MONITORING.md) for
-  install, capture and feature-mapping details.
+- **Upload a conn.log** — works on the deployed Render API.
+- **Tail a conn.log on the server** — for Docker or a local backend.
+- **Run `scripts/zeek_agent.py`** — streams new real lines from the capture host
+  to the API every few seconds.
 
-Live monitoring reuses the preprocessor and models from a completed analysis,
-so live features match the training schema exactly.
+See [docs/LIVE_MONITORING.md](docs/LIVE_MONITORING.md) for install, capture and
+feature-mapping details. Live monitoring reuses the preprocessor and models
+from a completed analysis, so live features match the training schema exactly.
 
 ## Deployment
 
@@ -328,9 +339,11 @@ behaviour, API upload/analysis/alert flow and cross-dataset evaluation.
 
 ## Limitations and future work
 
-- Real datasets are large; the demo generator uses a compact synthetic schema.
-- Autoencoder anomaly detection, CIC IoT 2023 and live capture
-  (Zeek/Suricata/Wireshark) are planned extensions, not part of this build.
+- The full UNSW-NB15 file needs about 860 MB of memory in the current
+  pipeline. The free Render instance has 512 MB, so the deployed app uses the
+  real 10,000-row sample. Run the full file on a larger instance or locally.
+- Autoencoder anomaly detection, CIC IoT 2023 and Suricata support are planned
+  extensions, not part of this build.
 - SHAP values explain the model, not the ground truth.
 - Alerts are investigation leads and need analyst validation.
 

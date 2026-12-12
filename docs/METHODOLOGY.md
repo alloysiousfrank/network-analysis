@@ -2,13 +2,16 @@
 
 This document maps the NetSentry AI implementation to the research experiments
 in the project synopsis. It is the working reference for the final report and
-paper. Replace every demo number with a real-dataset result before submission.
+paper. Every number below comes from a real UNSW-NB15 or CICIDS2017 run.
 
 ## 1. Data
 
 - UNSW-NB15 and CICIDS2017 are the primary datasets; CIC IoT 2023 is optional.
-- Files are uploaded as CSV. A column-alias table maps official names onto the
-  shared 19-feature canonical schema (`backend/app/services/dataset.py`).
+- Files are uploaded as real CSV. A column-alias table maps official names onto
+  the shared 19-feature canonical schema (`backend/app/services/dataset.py`).
+- No synthetic rows are generated. Missing values stay missing and are imputed
+  by the training preprocessor.
+- Provenance, checksums and citations are in `data/real/README.md`.
 - Cleaning: drop duplicates, replace ±inf, coerce numerics, median-impute
   missing numeric values, most-frequent-impute categorical values.
 - Encoding: one-hot for `protocol`, `service`, `state`; standard scaling for
@@ -25,10 +28,11 @@ are trained for comparison; the selected model (default Random Forest) drives
 the final result. A separate Random Forest assigns attack categories to
 detected attacks.
 
-**Unsupervised:** Isolation Forest (220 trees) trained on normal traffic.
-The anomaly score is the empirical percentile of a record's raw score against
-the normal training distribution, so `0.95` means "more unusual than 95% of
-normal traffic".
+**Unsupervised:** Isolation Forest trained on normal traffic (220 trees for
+small runs, 100 for runs above 8,000 rows to fit the 512 MB deployment). The
+anomaly score is the empirical percentile of a record's raw score against the
+normal training distribution, so `0.95` means "more unusual than 95% of normal
+traffic".
 
 **Hybrid:** an alert is raised when the supervised probability is ≥ 0.5 **or**
 the anomaly score is ≥ the configured threshold. Priority:
@@ -56,9 +60,12 @@ Positive contributions push the output towards attack, negative towards normal.
 
 ## 4. Graph analysis
 
-Nodes are source and destination IPs. Edges aggregate connection counts.
-NetworkX computes degree, density, weighted degree and top-connected devices.
-Nodes are marked suspicious when at least one attached flow is flagged.
+Nodes are source and destination IPs from real Zeek events. Edges aggregate
+connection counts. NetworkX computes degree, density, weighted degree and
+top-connected devices. Nodes are marked suspicious when at least one attached
+flow is flagged. UNSW-NB15 and CICIDS2017 CSV files have no IP columns, so the
+pipeline returns an empty graph for them instead of inventing hosts. Use live
+Zeek monitoring for the host graph.
 
 ## 5. Experiments
 
@@ -85,22 +92,60 @@ Nodes are marked suspicious when at least one attached flow is flagged.
 - [ ] FPR and detection latency reported, not only accuracy.
 - [ ] Cross-dataset table completed in both directions.
 - [ ] SHAP plots exported from a real run.
-- [ ] Limitations stated: synthetic demo data is not evidence.
+- [ ] Limitations stated: dataset size, dropped duplicates and missing Zeek
+      features are recorded.
 - [ ] Every alert treated as an investigation lead, not a verdict.
 
 ## 7. Live monitoring experiment
 
 - Capture on an authorised test network with Zeek (`conn.log`).
-- Map flows to the canonical schema; impute features Zeek does not provide.
+- Upload the log, tail it on a local server, or stream new lines with
+  `scripts/zeek_agent.py`.
+- Map flows to the canonical schema; features Zeek does not provide stay NaN and
+  are imputed by the saved preprocessor. No value is invented.
 - Reuse the exact preprocessor and models from a completed analysis.
 - Score each flow with the supervised model and Isolation Forest.
 - Record the event and raise an investigation alert above the threshold.
 - Report: flows processed, suspicious rate, alert priority mix, latency and
   false positives inspected by the analyst.
-- Demo mode uses a built-in simulator. State clearly in the report that the
-  simulator is not live network evidence.
+- Report the Zeek version, capture interface and capture window. Only real
+  captured traffic is evidence.
 
-## 8. Deliverables checklist
+## 8. Measured benchmarks
+
+### Full UNSW-NB15 training partition
+
+| Item | Value |
+|---|---|
+| Rows in official file | 175,341 |
+| Unique rows after deduplication | 102,172 |
+| Train / test rows (75/25, stratified) | 76,629 / 25,543 |
+| Random Forest accuracy / precision / recall / F1 | 0.9111 / 0.8607 / 0.9865 / 0.9193 |
+| XGBoost accuracy / precision / recall / F1 | 0.9209 / 0.9000 / 0.9516 / 0.9251 |
+| Hybrid accuracy / precision / recall / F1 | 0.8981 / 0.8414 / 0.9877 / 0.9087 |
+| Isolation Forest precision / recall / F1 | 0.7573 / 0.1419 / 0.2390 |
+| Attack-category accuracy / macro F1 | 0.6849 / 0.5123 |
+| Unseen category (Worms) anomaly / supervised detection | 0.4412 / 1.0000 |
+| Pipeline time | 46.6 s |
+| Peak memory | 858 MB |
+
+The full run does not fit the free 512 MB Render instance. The deployed app
+therefore uses the 10,000-row real sample (8,171 unique rows, 6.9 s, 417 MB).
+Use a 2 GB instance or a local machine for the full benchmark.
+
+### Repository sample (deployed)
+
+| Item | Value |
+|---|---|
+| Rows in sample file | 10,000 |
+| Unique rows after deduplication | 8,171 |
+| Random Forest F1 | 0.9305 |
+| Hybrid F1 | 0.9236 |
+| Hybrid recall | 0.9672 |
+| Hybrid false-positive rate | 0.2142 |
+| Attack-category accuracy | 0.7192 |
+
+## 9. Deliverables checklist
 
 - [ ] Working web application (dataset upload + live monitoring).
 - [ ] ML and anomaly detection pipeline.
@@ -110,7 +155,7 @@ Nodes are marked suspicious when at least one attached flow is flagged.
 - [ ] Deployed API and dashboard (Render + Vercel).
 - [ ] Research paper and final report.
 
-## 9. Operational quality (feedback loop)
+## 10. Operational quality (feedback loop)
 
 - Record analyst feedback on each alert: confirmed, false positive or unreviewed.
 - Report precision on reviewed alerts and false positives by category.

@@ -78,7 +78,10 @@ class LiveEvent(Base):
     mitre_technique: Mapped[str] = mapped_column(String(20), default="")
     mitre_tactic: Mapped[str] = mapped_column(String(60), default="")
     narrative: Mapped[str] = mapped_column(Text, default="")
-    source: Mapped[str] = mapped_column(String(30), default="simulate")
+    source: Mapped[str] = mapped_column(String(30), default="zeek")
+    analysis_id: Mapped[int | None] = mapped_column(
+        ForeignKey("analyses.id"), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     __table_args__ = (Index("ix_live_events_created_at", "created_at"),)

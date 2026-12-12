@@ -14,7 +14,6 @@ class DatasetOut(BaseModel):
     description: str
     rows: int
     columns: int
-    is_demo: bool
     created_at: datetime
 
 
@@ -89,8 +88,14 @@ class ExplainRequest(BaseModel):
 
 
 class LiveStartRequest(BaseModel):
-    mode: str = Field(default="simulate", pattern="^(simulate|zeek)$")
+    mode: str = Field(default="zeek", pattern="^zeek$")
     path: str | None = None
     interval_ms: int = Field(default=900, ge=200, le=10000)
     anomaly_threshold: float = Field(default=0.95, ge=0.5, le=0.99)
     analysis_id: int | None = None
+
+
+class LiveIngestRequest(BaseModel):
+    analysis_id: int
+    lines: list[str] = Field(min_length=1, max_length=5000)
+    anomaly_threshold: float = Field(default=0.95, ge=0.5, le=0.99)
