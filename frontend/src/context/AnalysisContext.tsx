@@ -24,6 +24,7 @@ export function AnalysisProvider({ children }: { children: React.ReactNode }) {
     return stored ? Number(stored) : null;
   });
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
+  const [validated, setValidated] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -43,8 +44,10 @@ export function AnalysisProvider({ children }: { children: React.ReactNode }) {
         target = list.find((item) => item.status === "completed")?.id ?? null;
         selectAnalysis(target);
       }
+      setValidated(true);
     } catch (err) {
       setError(errorMessage(err));
+      setValidated(true);
     }
   }, [selectedId, selectAnalysis]);
 
@@ -55,8 +58,8 @@ export function AnalysisProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     let cancelled = false;
-    if (!selectedId) {
-      setAnalysis(null);
+    if (!selectedId || !validated) {
+      if (!selectedId) setAnalysis(null);
       return;
     }
     setLoading(true);
@@ -74,7 +77,7 @@ export function AnalysisProvider({ children }: { children: React.ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [selectedId]);
+  }, [selectedId, validated]);
 
   const value = useMemo<AnalysisState>(
     () => ({
