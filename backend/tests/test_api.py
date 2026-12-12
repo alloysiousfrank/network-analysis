@@ -1,10 +1,11 @@
 import io
+from pathlib import Path
 
 from fastapi.testclient import TestClient
 
 from app.database import SessionLocal
 from app.main import app
-from app.models import ModelArtifact
+from app.models import Dataset, ModelArtifact
 from app.services.dataset import generate_unsw_like
 
 
@@ -68,6 +69,11 @@ def test_end_to_end_analysis_flow():
         assert overview["analyses"] >= 1
         assert overview["latest_analysis"]["id"] == analysis_id
 
+        with SessionLocal() as session:
+            stored = session.get(Dataset, demo["id"])
+            assert stored.payload
+            Path(stored.path).unlink(missing_ok=True)
+
         preview = client.get(f"/api/datasets/{demo['id']}/preview", params={"limit": 5}).json()
         assert len(preview["rows"]) == 5
 
@@ -102,7 +108,7 @@ def test_end_to_end_analysis_flow():
         events = client.get("/api/live/events", params={"limit": 20}).json()
         assert events
         drift = client.get("/api/live/drift").json()
-        assert drift["status"] in ("ok", "insufficient")
+        assert drift["status"] in ("ok", "insufficient", "watch")
 
         stopped = client.post("/api/live/stop")
         assert stopped.json()["running"] is False

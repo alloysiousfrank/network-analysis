@@ -12,12 +12,13 @@ analysis.
 
 **Live deployment**
 
-- Dashboard: <https://frontend-one-ecru-87.vercel.app>
+- Dashboard: <https://network-analysis-project.vercel.app>
 - API + Swagger: <https://netsentry-api-xs0x.onrender.com/docs>
 - Source: <https://github.com/alloysiousfrank/network-analysis>
 
-Render's free instance sleeps after inactivity, and its filesystem is reset on
-restart. After a restart, run a new analysis before you start live monitoring.
+Render's free instance sleeps after inactivity. Datasets, model bundles and
+alerts are stored in PostgreSQL, so analyses and live monitoring continue after
+a restart. The first request after sleep is slow.
 
 ![stack](https://img.shields.io/badge/backend-FastAPI-009688)
 ![stack](https://img.shields.io/badge/frontend-React%20%2B%20TypeScript-3178c6)
@@ -275,7 +276,7 @@ so live features match the training schema exactly.
 - **Render** — API and PostgreSQL are deployed from this repository.
   API: <https://netsentry-api-xs0x.onrender.com>
 - **Vercel** — dashboard is deployed from `frontend` with `VITE_API_URL` set.
-  App: <https://frontend-one-ecru-87.vercel.app>
+  App: <https://network-analysis-project.vercel.app>
 - **Blueprint** — `render.yaml` recreates the Render setup later.
 
 The step-by-step guide is in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). The

@@ -19,6 +19,7 @@ class Dataset(Base):
     source: Mapped[str] = mapped_column(String(80), default="upload")
     description: Mapped[str] = mapped_column(Text, default="")
     path: Mapped[str] = mapped_column(String(500), nullable=False)
+    payload: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
     rows: Mapped[int] = mapped_column(Integer, default=0)
     columns: Mapped[int] = mapped_column(Integer, default=0)
     is_demo: Mapped[bool] = mapped_column(default=False)

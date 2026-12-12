@@ -4,14 +4,15 @@
 
 | Component | URL |
 |---|---|
-| Dashboard (Vercel) | https://frontend-one-ecru-87.vercel.app |
+| Dashboard (Vercel) | https://network-analysis-project.vercel.app |
 | API (Render) | https://netsentry-api-xs0x.onrender.com |
 | Swagger docs | https://netsentry-api-xs0x.onrender.com/docs |
 | Repository | https://github.com/alloysiousfrank/network-analysis |
 
 Render free instances sleep after inactivity and reset their filesystem on
-restart. The database is persistent, but saved model files are not. After a
-restart, run a new analysis before starting live monitoring.
+restart. Datasets (CSV bytes), model bundles and alerts are stored in
+PostgreSQL, so a restart does not lose analyses and live monitoring still
+works. Demo datasets regenerate if their file is missing.
 
 The project is split into two deployments:
 

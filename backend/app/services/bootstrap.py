@@ -23,6 +23,7 @@ def seed_demo_datasets() -> None:
                     "Upload the real dataset for research-grade results."
                 ),
                 path=str(path),
+                payload=path.read_bytes(),
                 rows=len(frame),
                 columns=len(frame.columns),
                 is_demo=True,

@@ -392,8 +392,9 @@ analysis.
 - **Docker Compose** — one-command local stack with PostgreSQL.
 
 Free-tier notes: Render sleeps when idle, and its filesystem resets on restart.
-The database and model artifacts survive; live monitoring therefore still works
-after a restart, but the first request is slow.
+The database stores dataset payloads, model artifacts and alerts, so analyses
+and live monitoring survive a restart. Demo datasets regenerate on demand if
+their CSV file is gone. The first request after sleep is slow.
 
 ---
 

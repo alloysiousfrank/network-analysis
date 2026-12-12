@@ -45,6 +45,27 @@ def _dataset_or_404(db: Session, dataset_id: int) -> Dataset:
     return dataset
 
 
+def _dataset_frame(db: Session, dataset: Dataset):
+    """Load a dataset from disk, the database, or regenerate a missing demo."""
+    path = Path(dataset.path)
+    if path.exists():
+        return load_dataset(str(path))
+    if dataset.payload:
+        return load_csv_bytes(bytes(dataset.payload))
+    if dataset.is_demo:
+        kind = "cicids" if "CICIDS" in f"{dataset.name} {dataset.source}".upper() else "unsw"
+        frame = generate_cicids_like() if kind == "cicids" else generate_unsw_like()
+        path = save_dataset(frame, f"restored_{kind}_{dataset.id}.csv")
+        dataset.path = str(path)
+        dataset.payload = path.read_bytes()
+        db.commit()
+        return frame
+    raise HTTPException(
+        status_code=400,
+        detail="The dataset file is missing. Upload the CSV again.",
+    )
+
+
 def _analysis_or_404(db: Session, analysis_id: int) -> Analysis:
     analysis = db.get(Analysis, analysis_id)
     if analysis is None:
@@ -80,7 +101,7 @@ def list_datasets(db: Session = Depends(get_db)):
 @router.get("/datasets/{dataset_id}/preview")
 def preview_dataset(dataset_id: int, limit: int = Query(50, ge=1, le=500), db: Session = Depends(get_db)):
     dataset = _dataset_or_404(db, dataset_id)
-    df = load_dataset(dataset.path)
+    df = _dataset_frame(db, dataset)
     sample = df.head(limit).fillna("")
     return {
         "dataset": DatasetOut.model_validate(dataset).model_dump(),
@@ -112,6 +133,7 @@ async def upload_dataset(file: UploadFile = File(...), db: Session = Depends(get
         source="upload",
         description="Uploaded CSV mapped onto the canonical UNSW/CICIDS feature schema.",
         path=str(path),
+        payload=path.read_bytes(),
         rows=len(df),
         columns=len(df.columns),
     )
@@ -136,6 +158,7 @@ def create_demo_dataset(kind: str, rows: int = Query(6000, ge=300, le=20000), db
             "Replace it with the real CSV for research results."
         ),
         path=str(path),
+        payload=path.read_bytes(),
         rows=len(df),
         columns=len(df.columns),
         is_demo=True,
@@ -149,7 +172,7 @@ def create_demo_dataset(kind: str, rows: int = Query(6000, ge=300, le=20000), db
 @router.post("/analyses", response_model=AnalysisOut, status_code=201)
 def create_analysis(payload: AnalysisRequest, db: Session = Depends(get_db)):
     dataset = _dataset_or_404(db, payload.dataset_id)
-    df = load_dataset(dataset.path)
+    df = _dataset_frame(db, dataset)
     analysis = Analysis(
         dataset_id=dataset.id,
         model_name=payload.model_name,
@@ -242,8 +265,8 @@ def cross_evaluate(payload: CrossEvalRequest, db: Session = Depends(get_db)):
     if train.id == test.id:
         raise HTTPException(status_code=400, detail="Choose two different datasets.")
     try:
-        train_df = normalize_dataset(load_dataset(train.path))
-        test_df = normalize_dataset(load_dataset(test.path))
+        train_df = normalize_dataset(_dataset_frame(db, train))
+        test_df = normalize_dataset(_dataset_frame(db, test))
         result = cross_dataset_evaluation(train_df, test_df, payload.model_name)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Cross evaluation failed: {exc}") from exc
