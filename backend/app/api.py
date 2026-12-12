@@ -611,6 +611,17 @@ def live_history(limit: int = Query(100, ge=1, le=500), db: Session = Depends(ge
     ]
 
 
+@router.delete("/live/history", status_code=204)
+def clear_live_history(source: str | None = None, db: Session = Depends(get_db)):
+    """Maintenance: clear stored live events, optionally for one source."""
+    query = db.query(LiveEvent)
+    if source:
+        query = query.filter(LiveEvent.source == source)
+    query.delete(synchronize_session=False)
+    db.commit()
+    return Response(status_code=204)
+
+
 @router.get("/live/drift")
 def live_drift():
     from .services.live import monitor
