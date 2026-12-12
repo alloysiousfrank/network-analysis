@@ -10,6 +10,15 @@ analysis.
 
 > An anomaly is an **investigation lead**, not a confirmed cyberattack.
 
+**Live deployment**
+
+- Dashboard: <https://frontend-one-ecru-87.vercel.app>
+- API + Swagger: <https://netsentry-api-xs0x.onrender.com/docs>
+- Source: <https://github.com/alloysiousfrank/network-analysis>
+
+Render's free instance sleeps after inactivity, and its filesystem is reset on
+restart. After a restart, run a new analysis before you start live monitoring.
+
 ![stack](https://img.shields.io/badge/backend-FastAPI-009688)
 ![stack](https://img.shields.io/badge/frontend-React%20%2B%20TypeScript-3178c6)
 ![stack](https://img.shields.io/badge/ML-scikit--learn%20%2B%20XGBoost-f7931e)
@@ -251,12 +260,15 @@ so live features match the training schema exactly.
 
 ## Deployment
 
-- **Render** — deploy the API and PostgreSQL with `render.yaml`.
-- **Vercel** — deploy `frontend` and set `VITE_API_URL` to the Render URL.
+- **Render** — API and PostgreSQL are deployed from this repository.
+  API: <https://netsentry-api-xs0x.onrender.com>
+- **Vercel** — dashboard is deployed from `frontend` with `VITE_API_URL` set.
+  App: <https://frontend-one-ecru-87.vercel.app>
+- **Blueprint** — `render.yaml` recreates the Render setup later.
 
 The step-by-step guide is in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). Docker
-Compose remains the best option for the live-monitoring demonstration because
-the API stays awake.
+Compose remains the best option for a long live-monitoring demonstration because
+the free Render API sleeps when idle and loses its model files on restart.
 
 ## Testing
 

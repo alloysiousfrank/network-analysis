@@ -1,5 +1,18 @@
 # Deployment guide: Render + Vercel
 
+## Current deployment
+
+| Component | URL |
+|---|---|
+| Dashboard (Vercel) | https://frontend-one-ecru-87.vercel.app |
+| API (Render) | https://netsentry-api-xs0x.onrender.com |
+| Swagger docs | https://netsentry-api-xs0x.onrender.com/docs |
+| Repository | https://github.com/alloysiousfrank/network-analysis |
+
+Render free instances sleep after inactivity and reset their filesystem on
+restart. The database is persistent, but saved model files are not. After a
+restart, run a new analysis before starting live monitoring.
+
 The project is split into two deployments:
 
 - **Backend API + PostgreSQL** on Render (Docker).
