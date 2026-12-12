@@ -207,13 +207,22 @@ def create_analysis(payload: AnalysisRequest, db: Session = Depends(get_db)):
 def list_analyses(
     limit: int = Query(30, ge=1, le=200),
     dataset_id: int | None = None,
+    include_cross: bool = False,
     db: Session = Depends(get_db),
 ):
     query = db.query(Analysis)
     if dataset_id:
         query = query.filter(Analysis.dataset_id == dataset_id)
-    analyses = query.order_by(Analysis.created_at.desc()).limit(limit).all()
-    return [_summary(a, a.dataset.name if a.dataset else None) for a in analyses]
+    fetch = limit if include_cross else min(limit * 4, 800)
+    analyses = query.order_by(Analysis.created_at.desc()).limit(fetch).all()
+    if not include_cross:
+        # Cross-dataset runs have a different report shape and are not selectable
+        # as the dashboard's active detection analysis.
+        analyses = [
+            item for item in analyses
+            if (item.report or {}).get("type") != "cross_dataset"
+        ]
+    return [_summary(a, a.dataset.name if a.dataset else None) for a in analyses[:limit]]
 
 
 @router.get("/analyses/{analysis_id}", response_model=AnalysisOut)
