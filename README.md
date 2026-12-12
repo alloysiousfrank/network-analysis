@@ -192,6 +192,7 @@ src_count, protocol, service, state`
 | GET | `/api/analyses` | Analysis history |
 | GET | `/api/analyses/{id}` | Full report (SHAP, graph, metrics) |
 | DELETE | `/api/analyses/{id}` | Delete run and alerts |
+| DELETE | `/api/datasets/{id}` | Delete a dataset and its runs |
 | POST | `/api/analyses/cross` | Cross-dataset evaluation |
 | GET | `/api/analyses/{id}/alerts` | Alerts for one run |
 | GET | `/api/alerts` | Alert queue (filter by status/priority) |
@@ -208,6 +209,7 @@ src_count, protocol, service, state`
 | GET | `/api/live/events` | Recent in-memory live events |
 | GET | `/api/live/history` | Stored live events |
 | GET | `/api/live/drift` | PSI drift report |
+| DELETE | `/api/live/history` | Clear stored live events (optional source filter) |
 | GET | `/api/incidents` | Alerts correlated by source IP |
 | GET | `/api/feedback/summary` | Confirmed / false-positive quality |
 
