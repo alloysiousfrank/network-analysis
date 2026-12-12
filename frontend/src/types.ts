@@ -45,7 +45,46 @@ export interface Alert {
   anomaly_score: number;
   record_index: number;
   note: string;
+  mitre_technique?: string;
+  mitre_tactic?: string;
+  feedback?: string;
+  narrative?: string;
+  evidence?: { feature: string; label: string; value: number; baseline_mean: number; z_score: number; direction: string }[] | null;
   created_at: string;
+}
+
+export interface Incident {
+  src_ip: string;
+  alerts: number;
+  open_alerts: number;
+  categories: { name: string; count: number }[];
+  priorities: Record<string, number>;
+  max_score: number;
+  risk_score: number;
+  severity: string;
+  first_seen: string;
+  last_seen: string;
+  analyses: number[];
+  mitre: { technique: string; tactic: string }[];
+  feedback: Record<string, number>;
+}
+
+export interface FeedbackSummary {
+  confirmed: number;
+  false_positive: number;
+  unknown: number;
+  reviewed: number;
+  precision_on_reviewed: number | null;
+  false_positives_by_category: { attack_cat: string; false_positives: number }[];
+}
+
+export interface DriftReport {
+  status: string;
+  window: number;
+  features: { feature: string; label: string; psi: number; status: string }[];
+  overall_psi?: number;
+  verdict: string;
+  level?: string;
 }
 
 export interface ShapContribution {
@@ -201,6 +240,9 @@ export interface LiveEvent {
   priority: string;
   suspicious: boolean;
   reason: string;
+  mitre_technique?: string;
+  mitre_tactic?: string;
+  narrative?: string;
   source: string;
 }
 

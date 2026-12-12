@@ -109,3 +109,19 @@ Nodes are marked suspicious when at least one attached flow is flagged.
 - [ ] Cross-dataset experiment table.
 - [ ] Deployed API and dashboard (Render + Vercel).
 - [ ] Research paper and final report.
+
+## 9. Operational quality (feedback loop)
+
+- Record analyst feedback on each alert: confirmed, false positive or unreviewed.
+- Report precision on reviewed alerts and false positives by category.
+- This complements test-set metrics: it measures the deployed system on real
+  investigations.
+- Review feedback before quoting it. It is self-reported.
+
+## 10. Drift experiment
+
+- Compare live flow values with training deciles using Population Stability
+  Index (PSI).
+- PSI < 0.10 stable, 0.10-0.25 watch, >= 0.25 shifted.
+- A shifted feature is a reason to retrain, not evidence of an attack.
+- Report the drift table and the retraining decision in the evaluation chapter.

@@ -4,6 +4,7 @@ import {
   Activity,
   BarChart3,
   BellRing,
+  BookOpen,
   BrainCircuit,
   Database,
   FileDown,
@@ -30,6 +31,7 @@ const NAV = [
   { to: "/explain", label: "Explainable AI", icon: BrainCircuit },
   { to: "/graph", label: "Network Graph", icon: GitBranch },
   { to: "/reports", label: "Reports", icon: FileDown },
+  { to: "/about", label: "How It Works", icon: BookOpen },
   { to: "/history", label: "Analysis History", icon: History },
   { to: "/performance", label: "Model Performance", icon: BarChart3 },
 ];

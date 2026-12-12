@@ -11,6 +11,7 @@ import History from "./pages/History";
 import Performance from "./pages/Performance";
 import LiveMonitoring from "./pages/LiveMonitoring";
 import Reports from "./pages/Reports";
+import About from "./pages/About";
 import NotFound from "./pages/NotFound";
 
 export default function App() {
@@ -26,6 +27,7 @@ export default function App() {
         <Route path="explain" element={<Explainability />} />
         <Route path="graph" element={<NetworkGraph />} />
         <Route path="reports" element={<Reports />} />
+        <Route path="about" element={<About />} />
         <Route path="history" element={<History />} />
         <Route path="performance" element={<Performance />} />
         <Route path="*" element={<NotFound />} />

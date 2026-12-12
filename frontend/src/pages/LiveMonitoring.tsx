@@ -26,13 +26,14 @@ import {
   StatCard,
 } from "../components/ui";
 import { formatDate } from "../lib/format";
-import type { LiveEvent, LiveStatus } from "../types";
+import type { DriftReport, LiveEvent, LiveStatus } from "../types";
 
 export default function LiveMonitoring() {
   const { selectedId, analysis } = useAnalysis();
   const [status, setStatus] = useState<LiveStatus | null>(null);
   const [events, setEvents] = useState<LiveEvent[]>([]);
   const [history, setHistory] = useState<LiveEvent[]>([]);
+  const [drift, setDrift] = useState<DriftReport | null>(null);
   const [mode, setMode] = useState<"simulate" | "zeek">("simulate");
   const [path, setPath] = useState("/opt/zeek/logs/current/conn.log");
   const [intervalMs, setIntervalMs] = useState(900);
@@ -43,14 +44,16 @@ export default function LiveMonitoring() {
 
   const load = useCallback(async () => {
     try {
-      const [current, recent, stored] = await Promise.all([
+      const [current, recent, stored, driftReport] = await Promise.all([
         api.liveStatus(),
         api.liveEvents(60),
         api.liveHistory(60),
+        api.liveDrift(),
       ]);
       setStatus(current);
       if (recent.length) setEvents(recent);
       setHistory(stored);
+      setDrift(driftReport);
       setError(null);
     } catch (err) {
       setError(errorMessage(err));
@@ -309,6 +312,68 @@ export default function LiveMonitoring() {
           </ol>
         </Panel>
       </div>
+
+      <Panel
+        title="Behavioural drift"
+        subtitle="Population Stability Index (PSI): live traffic compared with the training distribution"
+        right={
+          drift?.status === "ok" ? (
+            <Badge
+              tone={
+                drift.level === "shifted" ? "red" : drift.level === "watch" ? "amber" : "green"
+              }
+            >
+              {drift.level}
+            </Badge>
+          ) : (
+            <Badge tone="slate">{drift?.status ?? "waiting"}</Badge>
+          )
+        }
+      >
+        {drift?.status === "ok" ? (
+          <div className="space-y-3">
+            <p className="text-sm text-muted">{drift.verdict}</p>
+            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {drift.features.map((item) => (
+                <div key={item.feature} className="rounded-lg border border-line/60 bg-panel2/40 p-2.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span>{item.label}</span>
+                    <span
+                      className={
+                        item.status === "shifted"
+                          ? "text-rose-300"
+                          : item.status === "watch"
+                            ? "text-amber-300"
+                            : "text-emerald-300"
+                      }
+                    >
+                      PSI {item.psi.toFixed(3)}
+                    </span>
+                  </div>
+                  <div className="mt-1.5 h-1.5 rounded-full bg-panel">
+                    <div
+                      className={
+                        item.status === "shifted"
+                          ? "h-1.5 rounded-full bg-rose-400"
+                          : item.status === "watch"
+                            ? "h-1.5 rounded-full bg-amber-400"
+                            : "h-1.5 rounded-full bg-emerald-400"
+                      }
+                      style={{ width: `${Math.min(100, item.psi * 200)}%` }}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+            <p className="text-[11px] text-muted">
+              PSI below 0.10 is stable, 0.10–0.25 needs watching, above 0.25 means the live traffic has
+              shifted. A shifted feature is a reason to retrain, not a cyberattack.
+            </p>
+          </div>
+        ) : (
+          <p className="py-6 text-center text-sm text-muted">{drift?.verdict ?? "Start monitoring to collect a drift window."}</p>
+        )}
+      </Panel>
 
       <Panel
         title={running ? "Live event stream" : "Recent stored events"}

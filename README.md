@@ -77,7 +77,15 @@ XGBoost                           against normal training data
   statistics, and clear separation between confirmed category and unusual
   behaviour.
 - **Explainable AI** — SHAP TreeExplainer global importance and per-record
-  contributions, shown as interactive charts.
+  contributions, plus plain-language evidence from feature deviations.
+- **MITRE ATT&CK mapping** — each detected category links to a technique and
+  tactic for analyst context.
+- **Incident correlation** — alerts from one source IP group into one incident
+  with a risk score and category mix.
+- **Analyst feedback loop** — confirm or reject alerts, then measure precision
+  on reviewed alerts and false positives by category.
+- **Behavioural drift** — PSI compares live traffic with the training
+  distribution and warns when retraining is needed.
 - **Network graph** — NetworkX metrics plus React Flow topology; suspicious
   nodes and edges are highlighted.
 - **Evaluation** — accuracy, precision, recall, macro F1, ROC-AUC, PR-AUC,
@@ -190,6 +198,9 @@ src_count, protocol, service, state`
 | GET | `/api/live/status` | Monitor counters and state |
 | GET | `/api/live/events` | Recent in-memory live events |
 | GET | `/api/live/history` | Stored live events |
+| GET | `/api/live/drift` | PSI drift report |
+| GET | `/api/incidents` | Alerts correlated by source IP |
+| GET | `/api/feedback/summary` | Confirmed / false-positive quality |
 
 ## Evaluation approach
 
@@ -223,7 +234,8 @@ backend/
     services/
       dataset.py        demo generators, CSV normalization, aliases
       pipeline.py       preprocessing, supervised + anomaly, hybrid, SHAP, graph
-      live.py           Zeek conn.log tail, simulator, live scoring
+      live.py           Zeek conn.log tail, simulator, live scoring, drift
+      mitre.py          ATT&CK category mapping
       bootstrap.py      first-run demo seeding
   tests/                pytest API, pipeline and live tests
 frontend/
@@ -234,7 +246,7 @@ frontend/
     components/         layout and UI primitives
     pages/              overview, datasets, live monitoring, detection,
                         anomalies, alerts, explainability, graph,
-                        reports, history, performance
+                        reports, history, performance, how-it-works
   vercel.json           Vercel build and SPA rewrites
   src/lib/format.test.ts
 render.yaml             Render blueprint (API + PostgreSQL)
@@ -266,9 +278,33 @@ so live features match the training schema exactly.
   App: <https://frontend-one-ecru-87.vercel.app>
 - **Blueprint** — `render.yaml` recreates the Render setup later.
 
-The step-by-step guide is in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). Docker
-Compose remains the best option for a long live-monitoring demonstration because
-the free Render API sleeps when idle and loses its model files on restart.
+The step-by-step guide is in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). The
+service names and the Vercel project are `network-analysis`. Docker Compose
+remains the best option for a long live-monitoring demonstration because the
+free Render API sleeps when idle.
+
+## Documentation
+
+- [Architecture and technical reference](docs/ARCHITECTURE.md) — every layer,
+  model, table, endpoint, algorithm and limit.
+- [Why this project stands out](docs/WHY_THIS_PROJECT.md) — comparison with
+  typical IDS projects and the viva demonstration plan.
+- [Live monitoring with Zeek](docs/LIVE_MONITORING.md)
+- [Deployment guide](docs/DEPLOYMENT.md)
+- [Methodology and experiments](docs/METHODOLOGY.md)
+
+## Production readiness
+
+- Typed API contracts, validated uploads and a 100 MB request limit.
+- PostgreSQL persistence with indexes; trained model bundles stored in the
+  database, so a container restart does not break live scoring.
+- Non-root Docker image, health check, request IDs, access logs and security
+  headers.
+- Restricted CORS, environment-based configuration and no secrets in Git.
+- Backend tests (pytest), frontend tests (Vitest) and GitHub Actions CI.
+- Recharts / React Flow, responsive layout, accessible labels and clear empty
+  states.
+- Repeated runs with a fixed seed and stored reports.
 
 ## Testing
 

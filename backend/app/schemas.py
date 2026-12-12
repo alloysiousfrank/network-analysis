@@ -70,12 +70,18 @@ class AlertOut(BaseModel):
     anomaly_score: float
     record_index: int
     note: str
+    mitre_technique: str = ""
+    mitre_tactic: str = ""
+    feedback: str = "unknown"
+    narrative: str = ""
+    evidence: list | None = None
     created_at: datetime
 
 
 class AlertUpdate(BaseModel):
     status: str | None = Field(default=None, pattern="^(open|investigating|acknowledged|resolved)$")
     note: str | None = None
+    feedback: str | None = Field(default=None, pattern="^(unknown|confirmed|false_positive)$")
 
 
 class ExplainRequest(BaseModel):

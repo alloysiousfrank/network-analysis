@@ -13,6 +13,7 @@ live event. Suspicious events become real-time investigation alerts.
 """
 from __future__ import annotations
 
+import io
 import json
 import threading
 import time
@@ -24,8 +25,8 @@ from typing import Any
 import joblib
 import numpy as np
 import pandas as pd
+from scipy import stats as scipy_stats
 
-from ..config import MODEL_DIR
 from ..database import SessionLocal
 from ..models import LiveEvent
 from .dataset import (
@@ -34,6 +35,8 @@ from .dataset import (
     UNSW_PROFILES,
     _profile_rows,
 )
+from .mitre import UNSEEN_CATEGORY, mitre_for
+from .pipeline import FEATURE_LABELS, _evidence_for, _narrative
 
 DEFAULT_ZEEK_FIELDS = [
     "ts", "uid", "id.orig_h", "id.orig_p", "id.resp_h", "id.resp_p",
@@ -41,8 +44,6 @@ DEFAULT_ZEEK_FIELDS = [
     "local_orig", "local_resp", "missed_bytes", "history", "orig_pkts",
     "orig_ip_bytes", "resp_pkts", "resp_ip_bytes", "tunnel_parents",
 ]
-
-SUSPICIOUS_PRIORITIES = ("critical", "high", "medium", "low")
 
 
 def parse_zeek_fields(line: str) -> list[str] | None:
@@ -135,15 +136,18 @@ def simulated_row(rng: np.random.Generator) -> dict[str, Any]:
 class Scorer:
     """Load a trained analysis bundle and score live flows."""
 
-    def __init__(self, bundle_path: Path):
-        bundle = joblib.load(bundle_path)
+    def __init__(self, bundle_source: Path | str | bytes):
+        if isinstance(bundle_source, (bytes, bytearray)):
+            bundle = joblib.load(io.BytesIO(bundle_source))
+        else:
+            bundle = joblib.load(bundle_source)
         self.preprocessor = bundle["preprocessor"]
         self.model = bundle["model"]
         self.anomaly_model = bundle["anomaly_model"]
         self.category_model = bundle.get("category_model")
         self.normal_scores = np.sort(np.asarray(bundle.get("normal_scores", []), dtype=float))
+        self.baseline_stats = bundle.get("baseline_stats", {}) or {}
         self.model_name = bundle.get("model_name", "random_forest")
-        self.threshold = 0.95
         self.columns = [c for c in CANONICAL_NUMERIC + CANONICAL_CATEGORICAL]
 
     def score(self, row: dict[str, Any], threshold: float) -> dict[str, Any]:
@@ -156,6 +160,7 @@ class Scorer:
             anomaly_score = float(np.searchsorted(self.normal_scores, raw_score) / len(self.normal_scores))
         else:
             anomaly_score = 0.0
+
         category = "Normal"
         if probability >= 0.5 and self.category_model is not None:
             try:
@@ -163,7 +168,7 @@ class Scorer:
             except Exception:
                 category = "Attack"
         elif anomaly_score >= threshold:
-            category = "Unseen / unusual behaviour"
+            category = UNSEEN_CATEGORY
 
         if probability >= 0.9:
             priority = "critical"
@@ -186,6 +191,13 @@ class Scorer:
                 else "Within learned normal behaviour"
             )
         )
+        evidence: list[dict[str, Any]] = []
+        narrative = "Within learned normal behaviour."
+        technique, tactic = "", ""
+        if suspicious:
+            evidence = _evidence_for(pd.Series(row), list(self.baseline_stats), self.baseline_stats)
+            technique, tactic = mitre_for(category)
+            narrative = _narrative(evidence, category, tactic)
         return {
             "score": round(probability, 4),
             "anomaly_score": round(anomaly_score, 4),
@@ -193,6 +205,10 @@ class Scorer:
             "priority": priority,
             "suspicious": suspicious,
             "reason": reason,
+            "mitre_technique": technique,
+            "mitre_tactic": tactic,
+            "narrative": narrative,
+            "evidence": evidence,
         }
 
 
@@ -202,6 +218,8 @@ class LiveMonitor:
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
         self._events: deque[dict[str, Any]] = deque(maxlen=400)
+        self._feature_rows: deque[dict[str, float]] = deque(maxlen=200)
+        self._scorer: Scorer | None = None
         self._rng = np.random.default_rng()
         self._counter = 0
         self._state: dict[str, Any] = {
@@ -226,6 +244,72 @@ class LiveMonitor:
             events = [event for event in self._events if event["id"] > since_id]
         return sorted(events, key=lambda item: item["id"])[-limit:]
 
+    def drift(self) -> dict[str, Any]:
+        """Compare recent live features with training quantiles (PSI)."""
+        scorer = self._scorer
+        with self._lock:
+            rows = list(self._feature_rows)
+        if scorer is None or not scorer.baseline_stats:
+            return {"status": "unavailable", "window": len(rows), "features": [], "verdict": "Start an analysis with the current version to enable drift detection."}
+        if len(rows) < 30:
+            return {
+                "status": "insufficient",
+                "window": len(rows),
+                "features": [],
+                "verdict": f"Need at least 30 live flows ({len(rows)} collected).",
+            }
+        features: list[dict[str, Any]] = []
+        for column, stats in scorer.baseline_stats.items():
+            edges = np.unique(np.asarray(stats.get("quantiles", []), dtype=float))
+            if len(edges) < 3:
+                continue
+            values = np.array([float(row.get(column, np.nan)) for row in rows], dtype=float)
+            values = values[np.isfinite(values)]
+            if len(values) < 20:
+                continue
+            clipped = np.clip(values, edges[0], np.nextafter(edges[-1], -np.inf))
+            actual, _ = np.histogram(clipped, bins=edges)
+            shares = (actual + 1e-6) / (len(values) + 1e-6 * len(actual))
+            expected = np.full(len(actual), 1.0 / len(actual))
+            psi = float(np.sum((shares - expected) * np.log(shares / expected)))
+            sample = np.asarray(stats.get("sample", []), dtype=float)
+            sample = sample[np.isfinite(sample)]
+            if len(sample) >= 30:
+                ks = scipy_stats.ks_2samp(values, sample)
+                effect = float(ks.statistic)
+                p_value = float(ks.pvalue)
+            else:
+                effect, p_value = 0.0, 1.0
+            if p_value < 0.01 and effect >= 0.20:
+                verdict = "shifted"
+            elif p_value < 0.05 or effect >= 0.12:
+                verdict = "watch"
+            else:
+                verdict = "stable"
+            features.append({
+                "feature": column,
+                "label": FEATURE_LABELS.get(column, column.replace("_", " ").capitalize()),
+                "psi": round(psi, 4),
+                "ks_statistic": round(effect, 4),
+                "p_value": round(p_value, 5),
+                "status": verdict,
+            })
+        features.sort(key=lambda item: item["psi"], reverse=True)
+        levels = [item["status"] for item in features]
+        overall = "shifted" if "shifted" in levels else "watch" if "watch" in levels else "stable"
+        return {
+            "status": "ok",
+            "window": len(rows),
+            "features": features[:6],
+            "overall_psi": round(features[0]["psi"], 4) if features else 0.0,
+            "verdict": {
+                "stable": "Live traffic matches the training distribution.",
+                "watch": "Some features are drifting. Watch the next flows.",
+                "shifted": "Live traffic differs from training. Retrain with recent data.",
+            }[overall],
+            "level": overall,
+        }
+
     def start(
         self,
         mode: str,
@@ -233,7 +317,7 @@ class LiveMonitor:
         interval_ms: int,
         threshold: float,
         analysis_id: int | None,
-        bundle_path: Path,
+        bundle_source: Path | str | bytes,
     ) -> dict[str, Any]:
         self.stop()
         if mode == "zeek":
@@ -245,10 +329,12 @@ class LiveMonitor:
         else:
             log_path = None
 
-        scorer = Scorer(bundle_path)
+        scorer = Scorer(bundle_source)
         self._stop = threading.Event()
         with self._lock:
             self._events.clear()
+            self._feature_rows.clear()
+            self._scorer = scorer
             self._state.update({
                 "running": True,
                 "mode": mode,
@@ -328,10 +414,7 @@ class LiveMonitor:
                             self._state["error"] = f"Scoring error: {exc}"
                         continue
                     self._record(row, result, mode)
-                if not processed_any:
-                    self._stop.wait(interval)
-                else:
-                    self._stop.wait(interval)
+                self._stop.wait(interval)
         finally:
             if handle is not None:
                 handle.close()
@@ -353,12 +436,21 @@ class LiveMonitor:
             "priority": result["priority"],
             "suspicious": result["suspicious"],
             "reason": result["reason"],
+            "mitre_technique": result["mitre_technique"],
+            "mitre_tactic": result["mitre_tactic"],
+            "narrative": result["narrative"],
             "source": mode,
+        }
+        features = {
+            column: float(row.get(column, np.nan))
+            for column in CANONICAL_NUMERIC
+            if row.get(column) is not None
         }
         with self._lock:
             self._counter += 1
             event["id"] = self._counter
             self._events.append(event)
+            self._feature_rows.append(features)
             self._state["processed"] += 1
             if result["suspicious"]:
                 self._state["suspicious"] += 1
@@ -380,6 +472,9 @@ class LiveMonitor:
                 priority=event["priority"],
                 suspicious=event["suspicious"],
                 reason=event["reason"],
+                mitre_technique=event["mitre_technique"],
+                mitre_tactic=event["mitre_tactic"],
+                narrative=event["narrative"],
                 source=mode,
             ))
             db.commit()

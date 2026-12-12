@@ -3,6 +3,7 @@ Forest, hybrid decision logic, evaluation, SHAP explanations, graph analysis.
 """
 from __future__ import annotations
 
+import io
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -35,6 +36,7 @@ from ..config import (
     RANDOM_STATE,
     SHAP_SAMPLE_SIZE,
 )
+from .mitre import UNSEEN_CATEGORY, mitre_for
 from .dataset import (
     CANONICAL_CATEGORICAL,
     CANONICAL_NUMERIC,
@@ -56,6 +58,7 @@ MODEL_LABELS = {
 class PipelineResult:
     report: dict[str, Any]
     alerts: list[dict[str, Any]] = field(default_factory=list)
+    model_bundle: bytes | None = None
 
 
 def _numeric_features(df: pd.DataFrame) -> list[str]:
@@ -259,6 +262,87 @@ def _shap_analysis(
         return {"method": f"unavailable ({exc.__class__.__name__})", "global_importance": [], "records": []}
 
 
+FEATURE_LABELS = {
+    "duration": "Duration",
+    "src_pkts": "Source packets",
+    "dst_pkts": "Destination packets",
+    "src_bytes": "Source bytes",
+    "dst_bytes": "Destination bytes",
+    "rate": "Flow rate",
+    "src_ttl": "Source TTL",
+    "dst_ttl": "Destination TTL",
+    "src_load": "Source load",
+    "dst_load": "Destination load",
+    "src_jitter": "Source jitter",
+    "dst_jitter": "Destination jitter",
+    "pkt_size_mean": "Mean packet size",
+    "srv_count": "Service count",
+    "dst_count": "Destination count",
+    "src_count": "Source count",
+}
+
+
+def _pretty_feature(name: str) -> str:
+    return FEATURE_LABELS.get(name, name.replace("_", " ").capitalize())
+
+
+def _format_value(value: float) -> str:
+    if abs(value) >= 1000:
+        return f"{value:,.0f}"
+    if abs(value) >= 10:
+        return f"{value:.1f}"
+    return f"{value:.2f}"
+
+
+def _evidence_for(
+    row: pd.Series, num_cols: list[str], stats: dict[str, dict[str, float]]
+) -> list[dict[str, Any]]:
+    """Pick the numeric features that differ most from normal training traffic."""
+    items: list[dict[str, Any]] = []
+    for col in num_cols:
+        item = stats.get(col)
+        if not item or item["std"] <= 0:
+            continue
+        try:
+            value = float(row.get(col))
+        except (TypeError, ValueError):
+            continue
+        if not np.isfinite(value):
+            continue
+        z_score = (value - item["mean"]) / item["std"]
+        if abs(z_score) < 1.0:
+            continue
+        items.append({
+            "feature": col,
+            "label": _pretty_feature(col),
+            "value": round(value, 2),
+            "baseline_mean": round(item["mean"], 2),
+            "z_score": round(float(z_score), 2),
+            "direction": "higher" if z_score > 0 else "lower",
+        })
+    items.sort(key=lambda entry: abs(entry["z_score"]), reverse=True)
+    return items[:3]
+
+
+def _narrative(evidence: list[dict[str, Any]], category: str, tactic: str) -> str:
+    if evidence:
+        parts = [
+            f"{entry['label']} is {entry['direction']} than normal "
+            f"({_format_value(entry['value'])} vs {_format_value(entry['baseline_mean'])})"
+            for entry in evidence
+        ]
+        text = "Flagged because " + "; ".join(parts) + "."
+    else:
+        text = "Flagged by the combined model without one dominant feature."
+    if category and category != "Normal":
+        text += f" Predicted category: {category}"
+        if tactic:
+            text += f" ({tactic} tactic)."
+        else:
+            text += "."
+    return text
+
+
 def run_analysis(
     df: pd.DataFrame,
     model_name: str = "random_forest",
@@ -432,6 +516,20 @@ def run_analysis(
         for i in range(len(normal_hist))
     ]
 
+    numeric_stats: dict[str, dict[str, Any]] = {}
+    for col in num_cols:
+        values = pd.to_numeric(train_df[col], errors="coerce").dropna()
+        if values.empty:
+            continue
+        numeric_stats[col] = {
+            "mean": float(values.mean()),
+            "std": float(values.std() or 0.0),
+            "quantiles": [float(values.quantile(q)) for q in np.linspace(0, 1, 11)],
+            "sample": values.sample(
+                min(400, len(values)), random_state=RANDOM_STATE
+            ).tolist(),
+        }
+
     # Alerts: suspicious supervised detections and high anomaly scores.
     alerts: list[dict[str, Any]] = []
     buckets: dict[str, list[dict[str, Any]]] = {"critical": [], "high": [], "medium": [], "low": []}
@@ -451,7 +549,7 @@ def run_analysis(
             priority = "low"
         predicted_cat = category_map.get(int(idx), "Unknown")
         if prob < 0.5:
-            predicted_cat = "Unseen / unusual behaviour"
+            predicted_cat = UNSEEN_CATEGORY
         reason = (
             f"Supervised model: {prob:.0%} attack probability"
             if prob >= 0.5
@@ -460,6 +558,8 @@ def run_analysis(
         if both:
             reason += " and unusual network behaviour"
         row = test_df.iloc[int(idx)]
+        evidence = _evidence_for(row, num_cols, numeric_stats)
+        technique, tactic = mitre_for(str(predicted_cat))
         buckets[priority].append({
             "priority": priority,
             "reason": reason,
@@ -469,6 +569,11 @@ def run_analysis(
             "score": round(prob, 4),
             "anomaly_score": round(a_score, 4),
             "record_index": int(idx),
+            "mitre_technique": technique,
+            "mitre_tactic": tactic,
+            "feedback": "unknown",
+            "narrative": _narrative(evidence, str(predicted_cat), tactic),
+            "evidence": evidence,
         })
     # Keep a realistic mix of priorities instead of only the very top scores.
     quota = {"critical": 30, "high": 35, "medium": 30, "low": 25}
@@ -477,13 +582,17 @@ def run_analysis(
     alerts.sort(key=lambda item: (-item["score"], -item["anomaly_score"]))
 
     # Persist the active model + preprocessor + anomaly detector for reuse.
+    bundle = {
+        "preprocessor": prep, "model": active_model, "anomaly_model": anomaly_model,
+        "category_model": category_model_obj, "normal_scores": raw_train_scores,
+        "baseline_stats": numeric_stats, "model_name": model_name, "features": feature_names,
+    }
+    model_bundle: bytes | None = None
     try:
-        dump(
-            {"preprocessor": prep, "model": active_model, "anomaly_model": anomaly_model,
-             "category_model": category_model_obj, "normal_scores": raw_train_scores,
-             "model_name": model_name, "features": feature_names},
-            MODEL_DIR / f"{analysis_tag or 'latest'}.joblib",
-        )
+        dump(bundle, MODEL_DIR / f"{analysis_tag or 'latest'}.joblib")
+        buffer = io.BytesIO()
+        dump(bundle, buffer)
+        model_bundle = buffer.getvalue()
     except Exception:
         pass
 
@@ -529,7 +638,7 @@ def run_analysis(
         },
         "reproducibility": {"random_state": RANDOM_STATE, "split": "stratified", "test_size": test_size},
     }
-    return PipelineResult(report=report, alerts=alerts)
+    return PipelineResult(report=report, alerts=alerts, model_bundle=model_bundle)
 
 
 def cross_dataset_evaluation(

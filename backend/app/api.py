@@ -5,6 +5,8 @@ import csv
 import io
 import json
 from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile
 from sqlalchemy import func
@@ -12,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from .config import DEFAULT_ANOMALY_THRESHOLD, DEFAULT_TEST_SIZE, MAX_ALERTS
 from .database import SessionLocal, get_db
-from .models import Alert, Analysis, Dataset, LiveEvent
+from .models import Alert, Analysis, Dataset, LiveEvent, ModelArtifact
 from .schemas import (
     AlertOut,
     AlertUpdate,
@@ -182,6 +184,8 @@ def create_analysis(payload: AnalysisRequest, db: Session = Depends(get_db)):
 
     for item in result.alerts:
         db.add(Alert(analysis_id=analysis.id, **item))
+    if result.model_bundle:
+        db.add(ModelArtifact(analysis_id=analysis.id, payload=result.model_bundle))
     db.commit()
     db.refresh(analysis)
     return AnalysisOut(
@@ -226,6 +230,7 @@ def get_analysis(analysis_id: int, db: Session = Depends(get_db)):
 def delete_analysis(analysis_id: int, db: Session = Depends(get_db)):
     analysis = _analysis_or_404(db, analysis_id)
     db.query(Alert).filter(Alert.analysis_id == analysis.id).delete()
+    db.query(ModelArtifact).filter(ModelArtifact.analysis_id == analysis.id).delete()
     db.delete(analysis)
     db.commit()
 
@@ -299,6 +304,8 @@ def update_alert(alert_id: int, payload: AlertUpdate, db: Session = Depends(get_
         alert.status = payload.status
     if payload.note is not None:
         alert.note = payload.note
+    if payload.feedback is not None:
+        alert.feedback = payload.feedback
     db.commit()
     db.refresh(alert)
     return alert
@@ -466,7 +473,13 @@ def start_live_monitoring(payload: LiveStartRequest, db: Session = Depends(get_d
         raise HTTPException(status_code=400, detail="Run an analysis before starting live monitoring.")
     from .config import MODEL_DIR
     bundle_path = MODEL_DIR / f"{analysis.id}.joblib"
-    if not bundle_path.exists():
+    artifact = db.get(ModelArtifact, analysis.id)
+    if bundle_path.exists():
+        bundle_source: Path | bytes = bundle_path
+    elif artifact is not None:
+        # The container filesystem resets on restart; the database copy survives.
+        bundle_source = artifact.payload
+    else:
         raise HTTPException(
             status_code=400,
             detail="The trained model files are missing. Run a new analysis, then start monitoring.",
@@ -480,7 +493,7 @@ def start_live_monitoring(payload: LiveStartRequest, db: Session = Depends(get_d
             interval_ms=payload.interval_ms,
             threshold=payload.anomaly_threshold,
             analysis_id=analysis.id,
-            bundle_path=bundle_path,
+            bundle_source=bundle_source,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -542,7 +555,126 @@ def live_history(limit: int = Query(100, ge=1, le=500), db: Session = Depends(ge
             "priority": event.priority,
             "suspicious": event.suspicious,
             "reason": event.reason,
+            "mitre_technique": event.mitre_technique,
+            "mitre_tactic": event.mitre_tactic,
+            "narrative": event.narrative,
             "source": event.source,
         }
         for event in events
     ]
+
+
+@router.get("/live/drift")
+def live_drift():
+    from .services.live import monitor
+
+    return monitor.drift()
+
+
+# ---------------------------------------------------------------------------
+# Incident correlation and analyst feedback
+# ---------------------------------------------------------------------------
+
+@router.get("/incidents")
+def list_incidents(limit: int = Query(20, ge=1, le=100), db: Session = Depends(get_db)):
+    """Group alerts by source IP into correlated incidents."""
+    alerts = (
+        db.query(Alert)
+        .order_by(Alert.created_at.desc(), Alert.score.desc())
+        .limit(2000)
+        .all()
+    )
+    groups: dict[str, dict[str, Any]] = {}
+    for alert in alerts:
+        key = alert.src_ip or "unknown"
+        group = groups.setdefault(key, {
+            "src_ip": key,
+            "alerts": 0,
+            "open_alerts": 0,
+            "categories": {},
+            "priorities": {},
+            "max_score": 0.0,
+            "first_seen": alert.created_at,
+            "last_seen": alert.created_at,
+            "analyses": set(),
+            "mitre": {},
+            "feedback": {"confirmed": 0, "false_positive": 0, "unknown": 0},
+        })
+        group["alerts"] += 1
+        if alert.status == "open":
+            group["open_alerts"] += 1
+        group["categories"][alert.attack_cat] = group["categories"].get(alert.attack_cat, 0) + 1
+        group["priorities"][alert.priority] = group["priorities"].get(alert.priority, 0) + 1
+        group["feedback"][alert.feedback or "unknown"] = group["feedback"].get(alert.feedback or "unknown", 0) + 1
+        group["max_score"] = max(group["max_score"], alert.score or 0.0)
+        group["first_seen"] = min(group["first_seen"], alert.created_at)
+        group["last_seen"] = max(group["last_seen"], alert.created_at)
+        group["analyses"].add(alert.analysis_id)
+        if alert.mitre_technique:
+            group["mitre"][alert.mitre_technique] = alert.mitre_tactic
+
+    incidents: list[dict[str, Any]] = []
+    for group in groups.values():
+        category_count = len(group["categories"])
+        critical = group["priorities"].get("critical", 0)
+        risk = min(
+            100,
+            round(
+                group["alerts"] * 5
+                + critical * 12
+                + category_count * 9
+                + group["max_score"] * 30
+                + len(group["analyses"]) * 4,
+                1,
+            ),
+        )
+        severity = "critical" if risk >= 80 else "high" if risk >= 55 else "medium" if risk >= 30 else "low"
+        incidents.append({
+            "src_ip": group["src_ip"],
+            "alerts": group["alerts"],
+            "open_alerts": group["open_alerts"],
+            "categories": [
+                {"name": name, "count": count}
+                for name, count in sorted(group["categories"].items(), key=lambda item: -item[1])
+            ],
+            "priorities": group["priorities"],
+            "max_score": round(group["max_score"], 4),
+            "risk_score": risk,
+            "severity": severity,
+            "first_seen": group["first_seen"],
+            "last_seen": group["last_seen"],
+            "analyses": sorted(group["analyses"]),
+            "mitre": [
+                {"technique": technique, "tactic": tactic}
+                for technique, tactic in group["mitre"].items()
+            ],
+            "feedback": group["feedback"],
+        })
+    incidents.sort(key=lambda item: (-item["risk_score"], -item["alerts"]))
+    return incidents[:limit]
+
+
+@router.get("/feedback/summary")
+def feedback_summary(db: Session = Depends(get_db)):
+    confirmed = db.query(Alert).filter(Alert.feedback == "confirmed").count()
+    false_positive = db.query(Alert).filter(Alert.feedback == "false_positive").count()
+    unknown = db.query(Alert).filter(Alert.feedback == "unknown").count()
+    reviewed = confirmed + false_positive
+    per_category = []
+    rows = (
+        db.query(Alert.attack_cat, func.count(Alert.id))
+        .filter(Alert.feedback == "false_positive")
+        .group_by(Alert.attack_cat)
+        .all()
+    )
+    for category, count in rows:
+        per_category.append({"attack_cat": category, "false_positives": int(count)})
+    per_category.sort(key=lambda item: -item["false_positives"])
+    return {
+        "confirmed": confirmed,
+        "false_positive": false_positive,
+        "unknown": unknown,
+        "reviewed": reviewed,
+        "precision_on_reviewed": round(confirmed / reviewed, 4) if reviewed else None,
+        "false_positives_by_category": per_category[:10],
+    }

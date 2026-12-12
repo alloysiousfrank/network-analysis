@@ -2,7 +2,9 @@ import io
 
 from fastapi.testclient import TestClient
 
+from app.database import SessionLocal
 from app.main import app
+from app.models import ModelArtifact
 from app.services.dataset import generate_unsw_like
 
 
@@ -37,11 +39,30 @@ def test_end_to_end_analysis_flow():
         analysis_id = analysis["id"]
         alerts = client.get(f"/api/analyses/{analysis_id}/alerts").json()
         assert alerts
+        assert alerts[0]["narrative"]
+        assert alerts[0]["mitre_tactic"]
         updated = client.patch(
             f"/api/alerts/{alerts[0]['id']}",
-            json={"status": "investigating", "note": "Reviewing source host"},
+            json={
+                "status": "investigating",
+                "note": "Reviewing source host",
+                "feedback": "false_positive",
+            },
         ).json()
         assert updated["status"] == "investigating"
+        assert updated["feedback"] == "false_positive"
+
+        feedback = client.get("/api/feedback/summary").json()
+        assert feedback["false_positive"] >= 1
+        assert feedback["reviewed"] >= 1
+
+        incidents = client.get("/api/incidents").json()
+        assert incidents
+        assert incidents[0]["alerts"] >= 1
+        assert incidents[0]["risk_score"] > 0
+
+        with SessionLocal() as session:
+            assert session.query(ModelArtifact).count() >= 1
 
         overview = client.get("/api/dashboard/overview").json()
         assert overview["analyses"] >= 1
@@ -75,11 +96,13 @@ def test_end_to_end_analysis_flow():
 
         import time
 
-        time.sleep(1.3)
+        time.sleep(3.0)
         status = client.get("/api/live/status").json()
         assert status["processed"] > 0
         events = client.get("/api/live/events", params={"limit": 20}).json()
         assert events
+        drift = client.get("/api/live/drift").json()
+        assert drift["status"] in ("ok", "insufficient")
 
         stopped = client.post("/api/live/stop")
         assert stopped.json()["running"] is False

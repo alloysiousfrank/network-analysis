@@ -1,7 +1,7 @@
 """Database tables: datasets, analyses and alerts."""
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import JSON, DateTime, Float, ForeignKey, Index, Integer, LargeBinary, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .database import Base
@@ -40,6 +40,21 @@ class Analysis(Base):
 
     dataset: Mapped[Dataset] = relationship(back_populates="analyses")
     alerts: Mapped[list["Alert"]] = relationship(back_populates="analysis")
+    artifact: Mapped["ModelArtifact | None"] = relationship(back_populates="analysis")
+
+
+class ModelArtifact(Base):
+    """Trained bundle stored in the database so restarts do not lose models."""
+
+    __tablename__ = "model_artifacts"
+
+    analysis_id: Mapped[int] = mapped_column(
+        ForeignKey("analyses.id", ondelete="CASCADE"), primary_key=True
+    )
+    payload: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    analysis: Mapped[Analysis] = relationship(back_populates="artifact")
 
 
 class LiveEvent(Base):
@@ -59,8 +74,13 @@ class LiveEvent(Base):
     priority: Mapped[str] = mapped_column(String(20), default="normal")
     suspicious: Mapped[bool] = mapped_column(default=False)
     reason: Mapped[str] = mapped_column(Text, default="")
+    mitre_technique: Mapped[str] = mapped_column(String(20), default="")
+    mitre_tactic: Mapped[str] = mapped_column(String(60), default="")
+    narrative: Mapped[str] = mapped_column(Text, default="")
     source: Mapped[str] = mapped_column(String(30), default="simulate")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    __table_args__ = (Index("ix_live_events_created_at", "created_at"),)
 
 
 class Alert(Base):
@@ -78,6 +98,16 @@ class Alert(Base):
     anomaly_score: Mapped[float] = mapped_column(Float, default=0.0)
     record_index: Mapped[int] = mapped_column(Integer, default=-1)
     note: Mapped[str] = mapped_column(Text, default="")
+    mitre_technique: Mapped[str] = mapped_column(String(20), default="")
+    mitre_tactic: Mapped[str] = mapped_column(String(60), default="")
+    feedback: Mapped[str] = mapped_column(String(20), default="unknown")
+    narrative: Mapped[str] = mapped_column(Text, default="")
+    evidence: Mapped[list] = mapped_column(JSON, default=list)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     analysis: Mapped[Analysis] = relationship(back_populates="alerts")
+
+    __table_args__ = (
+        Index("ix_alerts_analysis_id", "analysis_id"),
+        Index("ix_alerts_src_ip", "src_ip"),
+    )

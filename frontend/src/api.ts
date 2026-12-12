@@ -4,6 +4,9 @@ import type {
   Analysis,
   AnalysisSummary,
   Dataset,
+  DriftReport,
+  FeedbackSummary,
+  Incident,
   LiveEvent,
   LiveStatus,
   Overview,
@@ -70,6 +73,11 @@ export const api = {
     analysis_id?: number;
   }) => client.post<LiveStatus>("/api/live/start", payload).then((r) => r.data),
   stopLive: () => client.post<LiveStatus>("/api/live/stop").then((r) => r.data),
+  liveDrift: () => client.get<DriftReport>("/api/live/drift").then((r) => r.data),
+  incidents: (limit = 20) =>
+    client.get<Incident[]>("/api/incidents", { params: { limit } }).then((r) => r.data),
+  feedbackSummary: () =>
+    client.get<FeedbackSummary>("/api/feedback/summary").then((r) => r.data),
 };
 
 export function errorMessage(error: unknown): string {

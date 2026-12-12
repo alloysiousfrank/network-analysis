@@ -49,6 +49,10 @@ def test_hybrid_pipeline_report_contract():
     assert len(report["graph"]["nodes"]) > 0
     assert len(result.alerts) > 0
     assert {"priority", "reason", "score", "record_index"} <= set(result.alerts[0])
+    assert result.alerts[0]["narrative"]
+    assert isinstance(result.alerts[0]["evidence"], list)
+    assert result.alerts[0]["mitre_tactic"]
+    assert result.model_bundle and len(result.model_bundle) > 1000
     assert len(report["score_distribution"]) == 10
 
 
